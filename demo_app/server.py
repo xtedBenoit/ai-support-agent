@@ -79,6 +79,7 @@ def _startup() -> None:
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=1500)
     customer_id: str = Field(default="CUST-001", pattern=r"^CUST-\d{3}$")
+    session_id: Optional[str] = Field(default=None, max_length=64)
 
 
 @app.get("/")
@@ -121,6 +122,7 @@ def chat(
     result = gemini_orchestrator.run_multi_agent_pipeline(
         query=payload.message,
         customer_id=payload.customer_id,
+        session_id=payload.session_id,
         api_key=x_gemini_key,
     )
     result["rate_limit_remaining"] = remaining

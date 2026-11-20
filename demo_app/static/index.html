@@ -262,6 +262,7 @@
 
   <script>
     let customersData = [];
+    let currentSessionId = null;
 
     function toggleByok() {
       document.getElementById('byokDrawer').classList.toggle('hidden');
@@ -310,6 +311,7 @@
     }
 
     function renderCustomerOrders() {
+      currentSessionId = null;
       const cid = document.getElementById('customerSelect').value;
       const c = customersData.find(x => x.customer_id === cid);
       if (!c) return;
@@ -417,17 +419,18 @@
         const res = await fetch('/api/chat', {
           method: 'POST',
           headers,
-          body: JSON.stringify({ customer_id: customerId, message })
+          body: JSON.stringify({ customer_id: customerId, message, session_id: currentSessionId })
         });
         const data = await res.json();
         if (!res.ok) {
           appendMessage('assistant', `<span class="text-rose-400">Error: ${data.detail || 'Request failed'}</span>`);
           return;
         }
+        currentSessionId = data.session_id;
         appendMessage('assistant', formatMarkdown(data.response));
         updateServiceMap(data.trace);
         const v = data.workflow_state ? data.workflow_state.version : 0;
-        document.getElementById('stateVersionBadge').textContent = `Workflow State: v${v} (Optimistic Lock)`;
+        document.getElementById('stateVersionBadge').textContent = `Session ${data.session_id} • State: v${v}`;
       } catch (err) {
         appendMessage('assistant', `<span class="text-rose-400">Network error: ${err.message}</span>`);
       } finally {

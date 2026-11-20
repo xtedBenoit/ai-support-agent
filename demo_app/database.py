@@ -119,6 +119,14 @@ def init_db() -> None:
                 version INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS session_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             """
         )
 
@@ -299,5 +307,36 @@ def update_workflow_state_optimistic(
         if cur.rowcount != 1:
             raise OptimisticLockError(f"Concurrent update conflict on session '{session_id}'.")
         return state
+    finally:
+        conn.close()
+
+
+def append_session_message(session_id: str, role: str, content: str) -> None:
+    """Persist a conversation turn for multi-turn AgentCore Memory parity."""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = _connect()
+    try:
+        conn.execute(
+            "INSERT INTO session_messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (session_id, role, content, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_session_messages(session_id: str, limit: int = 10) -> List[Dict[str, str]]:
+    """Retrieve the most recent conversation turns for a session."""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT role, content FROM session_messages
+            WHERE session_id = ?
+            ORDER BY id DESC LIMIT ?
+            """,
+            (session_id, limit),
+        ).fetchall()
+        return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
     finally:
         conn.close()

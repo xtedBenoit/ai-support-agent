@@ -4,9 +4,9 @@ gemini_orchestrator.py
 Live Multi-Agent Orchestration Engine using Google Gemini API (Adapter Pattern).
 Mirrors the 5-agent AWS Bedrock AgentCore architecture from `src/agent_orchestrator.py`:
 
-  1. NovaMart-Orchestrator  (temp 0.0) -> Intent classification & routing plan
+  1. NovaMart-Orchestrator  (temp 0.0) -> Intent classification & routing plan (multi-turn aware)
   2. InventoryAgent         (temp 0.1) -> SQLite/DynamoDB order & customer lookup
-  3. RefundAgent            (temp 0.1) -> Return eligibility evaluation (30d Standard / 60d Premium)
+  3. RefundAgent            (temp 0.1) -> Return eligibility evaluation & return finalization
   4. PolicyAgent            (temp 0.2) -> Parallel RAG across 3 KBs via ThreadPoolExecutor(3)
   5. CommunicationAgent     (temp 0.3) -> Customer-facing response synthesis
 
@@ -26,6 +26,7 @@ import httpx
 from demo_app import database, guardrail, rag_engine
 
 GEMINI_MODEL_DEFAULT = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_FALLBACK_MODELS = [GEMINI_MODEL_DEFAULT, "gemini-2.0-flash"]
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
@@ -83,12 +84,11 @@ def _call_gemini(
     api_key: Optional[str] = None,
     json_mode: bool = False,
 ) -> Optional[str]:
-    """Call Google Gemini REST API. Returns None if no API key or on quota/network error."""
-    key = api_key or os.getenv("GEMINI_API_KEY", "").strip()
+    """Call Google Gemini REST API with automatic model fallback."""
+    key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     if not key:
         return None
 
-    url = GEMINI_API_URL.format(model=GEMINI_MODEL_DEFAULT)
     gen_config: Dict[str, Any] = {
         "temperature": temperature,
         "maxOutputTokens": 1024,
@@ -102,26 +102,49 @@ def _call_gemini(
         "generationConfig": gen_config,
     }
 
-    try:
-        with httpx.Client(timeout=20.0) as client:
-            resp = client.post(url, params={"key": key}, json=payload)
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-            candidates = data.get("candidates", [])
-            if not candidates:
-                return None
-            parts = candidates[0].get("content", {}).get("parts", [])
-            return "".join(p.get("text", "") for p in parts).strip()
-    except Exception:
-        return None
+    tried = set()
+    for model_name in GEMINI_FALLBACK_MODELS:
+        if model_name in tried:
+            continue
+        tried.add(model_name)
+        url = GEMINI_API_URL.format(model=model_name)
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(url, params={"key": key}, json=payload)
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    continue
+                parts = candidates[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if text:
+                    return text
+        except Exception:
+            continue
+    return None
 
 
-def _heuristic_route(query: str) -> Dict[str, Any]:
-    """Deterministic fallback router mirroring the Orchestrator's 6 routing rules."""
+def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Deterministic fallback router mirroring the Orchestrator's 6 routing rules + multi-turn memory."""
     q = query.lower()
     order_match = re.search(r"ord-\d+", q, re.IGNORECASE)
     order_id = order_match.group(0).upper() if order_match else None
+
+    # Multi-turn follow-up: if the previous turn asked the customer for their return reason
+    pending_refund = (prev_state or {}).get("refund_agent")
+    if (
+        pending_refund
+        and pending_refund.get("awaiting_reason")
+        and not order_id
+        and not any(k in q for k in ("policy", "politique", "warranty", "garantie", "shipping", "livraison", "discount", "calcul"))
+    ):
+        return {
+            "intent": "return_reason_confirmation",
+            "route": ["RefundAgent", "CommunicationAgent"],
+            "order_id": pending_refund.get("order_id"),
+        }
 
     is_return_action = (
         any(k in q for k in ("return my", "refund my", "want to return", "retourner ma", "rembourser ma", "renvoyer"))
@@ -182,19 +205,15 @@ def _safe_calculate_price(query: str) -> Optional[Dict[str, Any]]:
 def run_multi_agent_pipeline(
     query: str,
     customer_id: str = "CUST-001",
+    session_id: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Execute the complete end-to-end NovaMart Multi-Agent workflow and return:
-      - response text
-      - execution mode (`GEMINI_LIVE` or `DEMO_FALLBACK`)
-      - guardrail status
-      - live X-Ray trace graph (spans, edges, durations)
-      - final workflow_state snapshot (with optimistic locking version)
+    Execute the complete end-to-end NovaMart Multi-Agent workflow with multi-turn session memory.
     """
-    session_id = uuid.uuid4().hex[:8]
+    session_id = (session_id or "").strip() or uuid.uuid4().hex[:8]
     tracer = TraceCollector(session_id=session_id, customer_id=customer_id)
-    effective_key = api_key or os.getenv("GEMINI_API_KEY", "").strip()
+    effective_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     active_mode = "GEMINI_LIVE" if effective_key else "DEMO_FALLBACK"
     model_label = f"gemini ({GEMINI_MODEL_DEFAULT})" if effective_key else "deterministic-demo"
 
@@ -224,27 +243,51 @@ def run_multi_agent_pipeline(
 
     sanitized_query = g_res["sanitized_text"]
 
-    # ── STEP 1: Orchestrator Agent (Intent & Routing Plan) ──────────────────
+    # Load existing multi-turn session state & history (AgentCore Memory parity)
+    existing_state = database.read_workflow_state(session_id)
+    history = database.get_session_messages(session_id, limit=6)
+    database.append_session_message(session_id, "user", sanitized_query)
+
+    # ── STEP 1: Orchestrator Agent (Multi-turn Intent & Routing Plan) ───────
     t_orch = time.perf_counter()
-    database.init_workflow_state(session_id, customer_id, sanitized_query)
-    current_version = 0
+    if existing_state and existing_state.get("customer_id") == customer_id:
+        current_version = existing_state.get("version", 0)
+        state_transition_label = f"v{current_version} (resumed session)"
+    else:
+        existing_state = database.init_workflow_state(session_id, customer_id, sanitized_query)
+        current_version = 0
+        state_transition_label = "v0 (init)"
 
     orch_plan = None
     if effective_key:
+        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history)
+        pending_note = ""
+        if existing_state.get("refund_agent", {}).get("awaiting_reason"):
+            pending_note = (
+                f"\nIMPORTANT: The previous turn confirmed return eligibility for order "
+                f"{existing_state['refund_agent'].get('order_id')} and asked the customer for their return reason. "
+                f"If the customer is now giving a reason (even 'changed mind' / 'don't want it anymore'), "
+                f"route with intent 'return_reason_confirmation' to ['RefundAgent', 'CommunicationAgent']."
+            )
+
         orch_raw = _call_gemini(
             system_prompt=(
                 "You are NovaMart-Orchestrator (temp=0.0). Classify the customer request and output STRICT JSON:\n"
-                '{"intent": "return_refund_request|order_status_inquiry|policy_inquiry|price_calculation|general_support", '
+                '{"intent": "return_refund_request|return_reason_confirmation|order_status_inquiry|policy_inquiry|price_calculation|general_support", '
                 '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "Calculator"?, "CommunicationAgent"], '
                 '"order_id": "ORD-XXXXX" or null}\n'
                 "Rules:\n"
-                "1. Return/refund requests MUST route to InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
-                "2. Order lookups route to InventoryAgent -> CommunicationAgent.\n"
-                "3. Policy/warranty/shipping/tier questions route to PolicyAgent -> CommunicationAgent.\n"
-                "4. Price/discount calculations route to Calculator -> CommunicationAgent.\n"
-                "Always end with CommunicationAgent."
+                "1. New return/refund requests route to InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
+                "2. Follow-up providing a return reason routes to RefundAgent -> CommunicationAgent (intent: return_reason_confirmation).\n"
+                "3. Order lookups route to InventoryAgent -> CommunicationAgent.\n"
+                "4. Policy/warranty/shipping/tier questions route to PolicyAgent -> CommunicationAgent.\n"
+                "5. Price/discount calculations route to Calculator -> CommunicationAgent.\n"
+                "Always end with CommunicationAgent." + pending_note
             ),
-            user_prompt=f"[Customer: {customer_id}] {sanitized_query}",
+            user_prompt=(
+                f"Recent conversation:\n{history_text or '(none)'}\n\n"
+                f"Current message [Customer: {customer_id}]: {sanitized_query}"
+            ),
             temperature=0.0,
             api_key=effective_key,
             json_mode=True,
@@ -258,10 +301,11 @@ def run_multi_agent_pipeline(
                 orch_plan = None
 
     if not orch_plan:
-        orch_plan = _heuristic_route(sanitized_query)
+        orch_plan = _heuristic_route(sanitized_query, existing_state)
 
     route_steps: List[str] = orch_plan["route"]
     order_id = orch_plan.get("order_id")
+    intent = orch_plan.get("intent", "general_support")
 
     tracer.add_span(
         node="NovaMart-Orchestrator",
@@ -270,8 +314,8 @@ def run_multi_agent_pipeline(
         model=model_label,
         duration_ms=(time.perf_counter() - t_orch) * 1000,
         status="OK",
-        summary=f"Intent: {orch_plan['intent']} -> {' → '.join(route_steps)}",
-        state_transition="v0 (init)",
+        summary=f"Intent: {intent} -> {' → '.join(route_steps)}",
+        state_transition=state_transition_label,
     )
 
     # ── STEP 2: InventoryAgent (if routed) ──────────────────────────────────
@@ -315,30 +359,52 @@ def run_multi_agent_pipeline(
         t_ref = time.perf_counter()
         state_snapshot = database.read_workflow_state(session_id) or {}
         inv_ctx = state_snapshot.get("inventory_agent", {})
+        prev_refund = state_snapshot.get("refund_agent", {})
         customer = inv_ctx.get("customer") or database.get_customer(customer_id)
-        order = inv_ctx.get("target_order")
+        order = inv_ctx.get("target_order") or (
+            database.get_order(prev_refund["order_id"]) if prev_refund.get("order_id") else None
+        )
 
         tier = customer["tier"] if customer else "Standard"
         window_days = 60 if tier == "Premium" else 30
 
-        if not order:
+        # Multi-turn Step B: Customer just supplied their return reason (including "changed mind")
+        if intent == "return_reason_confirmation" and prev_refund.get("eligible") and order:
+            return_ref = f"RET-{uuid.uuid4().hex[:6].upper()}"
+            decision = {
+                **prev_refund,
+                "status": "RETURN_PROCESSED",
+                "awaiting_reason": False,
+                "return_reason": sanitized_query,
+                "return_reference": return_ref,
+                "prepaid_label_url": f"https://novamart.example.com/returns/label/{return_ref}.pdf",
+                "refund_eta": "5-7 business days after carrier drop-off",
+            }
+            ref_summary = f"PROCESSED ({return_ref}) — Reason recorded: changed mind / customer request"
+        elif not order:
             decision = {
                 "eligible": False,
+                "awaiting_reason": False,
                 "reason": "No matching order found for this customer.",
                 "tier": tier,
                 "return_window_days": window_days,
             }
+            ref_summary = "INELIGIBLE (order not found)"
         elif order["status"] == "cancelled":
             decision = {
                 "eligible": False,
+                "awaiting_reason": False,
                 "reason": f"Order {order['order_id']} is already cancelled.",
                 "tier": tier,
                 "return_window_days": window_days,
                 "order_id": order["order_id"],
             }
+            ref_summary = "INELIGIBLE (order cancelled)"
         elif order["days_ago"] <= window_days:
             decision = {
                 "eligible": True,
+                "awaiting_reason": True,
+                "status": "ELIGIBLE_AWAITING_REASON",
                 "reason": (
                     f"Eligible! Order {order['order_id']} ({order['product_name']}) was placed "
                     f"{order['days_ago']} days ago, within the {window_days}-day {tier} return window."
@@ -348,10 +414,13 @@ def run_multi_agent_pipeline(
                 "days_elapsed": order["days_ago"],
                 "refund_amount": order["price"],
                 "order_id": order["order_id"],
+                "product_name": order["product_name"],
             }
+            ref_summary = f"ELIGIBLE ({tier}, {window_days}d window) — awaiting return reason"
         else:
             decision = {
                 "eligible": False,
+                "awaiting_reason": False,
                 "reason": (
                     f"Not eligible: Order {order['order_id']} was placed {order['days_ago']} days ago, "
                     f"exceeding the {window_days}-day {tier} return window."
@@ -361,6 +430,7 @@ def run_multi_agent_pipeline(
                 "days_elapsed": order["days_ago"],
                 "order_id": order["order_id"],
             }
+            ref_summary = f"INELIGIBLE ({order['days_ago']}d > {window_days}d window)"
 
         database.update_workflow_state_optimistic(
             session_id, "refund_agent", decision, expected_version=current_version
@@ -371,11 +441,11 @@ def run_multi_agent_pipeline(
         tracer.add_span(
             node="RefundAgent",
             parent="NovaMart-Orchestrator",
-            role="Return Eligibility & Policy Evaluation",
+            role="Return Eligibility & Processing",
             model=model_label,
             duration_ms=(time.perf_counter() - t_ref) * 1000,
             status="OK",
-            summary=f"{'ELIGIBLE' if decision['eligible'] else 'INELIGIBLE'} ({tier}, {window_days}d window)",
+            summary=ref_summary,
             state_transition=f"v{v_prev} → v{current_version}",
         )
 
@@ -384,7 +454,6 @@ def run_multi_agent_pipeline(
         t_pol = time.perf_counter()
         rag_res = rag_engine.search_all_policies_parallel(sanitized_query)
 
-        # Record the 3 parallel Knowledge Base sub-spans
         for domain in ("returns", "shipping", "warranty"):
             kb_info = rag_res["domains"][domain]
             tracer.add_span(
@@ -447,15 +516,19 @@ def run_multi_agent_pipeline(
     final_response = None
 
     if effective_key:
+        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history)
         final_response = _call_gemini(
             system_prompt=(
                 "You are NovaMart's Communication Agent. Compose a warm, clear, accurate, "
                 "and concise customer support response based ONLY on the verified workflow state below. "
                 "Respond in the same language as the customer's question (English or French). "
-                "Never expose internal database names, agent names, or raw JSON."
+                "Note: NovaMart allows no-questions-asked returns ('changed mind') within the return window "
+                "as long as electronics are in original packaging with accessories. "
+                "Never expose internal database names, agent names, raw HTML tags, or raw JSON."
             ),
             user_prompt=(
-                f"Customer Query: {sanitized_query}\n\n"
+                f"Conversation history:\n{history_text or '(none)'}\n\n"
+                f"Latest Customer Message: {sanitized_query}\n\n"
                 f"Verified Workflow State:\n{json.dumps(full_state, indent=2)}"
             ),
             temperature=0.3,
@@ -463,14 +536,14 @@ def run_multi_agent_pipeline(
         )
 
     if not final_response:
-        # Clean deterministic fallback synthesis when GEMINI_API_KEY is absent
-        final_response = _fallback_synthesize(sanitized_query, full_state)
+        final_response = _fallback_synthesize(intent, full_state)
 
     final_response = guardrail.sanitize_output(final_response)
 
     database.update_workflow_state_optimistic(
         session_id, "communication_agent", final_response, expected_version=current_version
     )
+    database.append_session_message(session_id, "assistant", final_response)
     v_prev = current_version
     current_version += 1
 
@@ -496,9 +569,22 @@ def run_multi_agent_pipeline(
     }
 
 
-def _fallback_synthesize(query: str, state: Dict[str, Any]) -> str:
+def _fallback_synthesize(intent: str, state: Dict[str, Any]) -> str:
     """Grounded deterministic response when running without a Gemini API key."""
-    if "refund_agent" in state:
+    if intent == "return_reason_confirmation" and "refund_agent" in state:
+        ref = state["refund_agent"]
+        return (
+            f"No problem at all — changing your mind is completely covered under NovaMart's return policy! "
+            f"Your return has been **approved and initiated**.\n\n"
+            f"- **Return Reference:** `{ref.get('return_reference')}`\n"
+            f"- **Order:** `{ref.get('order_id')}` ({ref.get('product_name', 'Item')})\n"
+            f"- **Recorded Reason:** Changed mind\n"
+            f"- **Refund Amount:** **${ref.get('refund_amount', 0):.2f}** (original payment method within 5–7 business days after receipt)\n"
+            f"- **Packaging Note:** Please return the item in its original packaging with all accessories included.\n\n"
+            f"Your prepaid return shipping label is ready at `{ref.get('prepaid_label_url')}`."
+        )
+
+    if intent == "return_refund_request" and "refund_agent" in state:
         ref = state["refund_agent"]
         inv = state.get("inventory_agent", {})
         order = inv.get("target_order") or {}
@@ -508,8 +594,8 @@ def _fallback_synthesize(query: str, state: Dict[str, Any]) -> str:
                 f"(Order `{order.get('order_id', 'N/A')}`) is **eligible for a full refund**.\n\n"
                 f"- **Customer Tier:** {ref['tier']} ({ref['return_window_days']}-day return window)\n"
                 f"- **Days Since Order:** {ref.get('days_elapsed')} days\n"
-                f"- **Estimated Refund:** ${ref.get('refund_amount', 0):.2f} (processed in 5-7 business days)\n\n"
-                f"**Next step:** Reply with your reason for returning the item and we will issue your prepaid return label right away."
+                f"- **Estimated Refund:** ${ref.get('refund_amount', 0):.2f} (processed in 5–7 business days)\n\n"
+                f"**Next step:** Reply with your reason for returning the item (even simply *changed mind*) and we will issue your prepaid return label right away."
             )
         return (
             f"I reviewed your order `{ref.get('order_id', 'N/A')}` and unfortunately it is **not eligible** for a standard return.\n\n"
@@ -518,7 +604,7 @@ def _fallback_synthesize(query: str, state: Dict[str, Any]) -> str:
             f"If the item arrived damaged or defective, please let us know so we can check warranty coverage!"
         )
 
-    if "calculator" in state:
+    if intent == "price_calculation" and "calculator" in state:
         c = state["calculator"]
         return (
             f"Here is your price breakdown:\n\n"
@@ -527,15 +613,14 @@ def _fallback_synthesize(query: str, state: Dict[str, Any]) -> str:
             f"- **Final Total:** **${c['final_total']:.2f}**"
         )
 
-    if "policy_agent" in state:
-        ctx = state["policy_agent"]["context"]
+    if intent in ("policy_inquiry", "general_support") and "policy_agent" in state:
         return (
-            "Here is what I found across NovaMart's **Returns**, **Shipping**, and **Warranty** Knowledge Bases:\n\n"
-            "- **Return Window:** 30 days (Standard) | **60 days (Premium)**\n"
-            "- **Shipping:** Free Standard over $50 | **Free Expedited Shipping for Premium members**\n"
-            "- **Electronics Warranty:** 2 years (Standard) | **3 years automatic for Premium members**\n"
-            "- **How to Qualify for Premium:** Spend $500+ OR place 20+ orders in a calendar year.\n\n"
-            f"<details><summary>Retrieved Knowledge Base Passages</summary>\n\n```\n{ctx[:900]}\n```\n</details>"
+            "Here is what I retrieved in parallel across NovaMart's **Returns**, **Shipping**, and **Warranty** Knowledge Bases:\n\n"
+            "- **Return Window:** 30 days (Standard) | **60 days (Premium)** — includes change-of-mind returns in original packaging.\n"
+            "- **Shipping:** Free Standard over $50 | **Free Expedited Shipping (2–3 days) for Premium members**.\n"
+            "- **Electronics Warranty:** 2 years (Standard) | **3 years automatic for Premium members**.\n"
+            "- **Premium Qualification:** Spend $500+ OR place 20+ orders in a calendar year.\n\n"
+            "*(Sources: `policies/returns/return_policy.txt`, `policies/shipping/shipping_policy.txt`, `policies/warranty/warranty_policy.txt`)*"
         )
 
     if "inventory_agent" in state:
