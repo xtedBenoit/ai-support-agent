@@ -132,6 +132,25 @@ def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) ->
     order_match = re.search(r"ord-\d+", q, re.IGNORECASE)
     order_id = order_match.group(0).upper() if order_match else None
 
+    # Small talk / greetings / affection / gratitude -> direct to CommunicationAgent (zero wasted KB calls)
+    small_talk_patterns = (
+        r"^(hi|hello|hey|bonjour|salut|bonsoir|coucou|yo)[\s!.,?]*$",
+        r"\b(i love you|love you|je t'aime|thank you|thanks|merci|awesome|great job|good bot|who are you|qui es[- ]tu|how are you|ça va)\b",
+    )
+    if any(re.search(p, q) for p in small_talk_patterns) and not order_id:
+        return {"intent": "small_talk_greeting", "route": ["CommunicationAgent"], "order_id": None}
+
+    # Human escalation / damaged / lost / angry customer -> EscalationAgent (real ticket creation)
+    escalation_keywords = (
+        "human", "humain", "agent", "manager", "supervisor", "conseiller",
+        "damaged", "broken", "defective", "cassé", "endommagé", "défectueux",
+        "lost package", "stolen", "colis perdu", "volé", "never arrived", "jamais reçu",
+        "complaint", "plainte", "scam", "arnaque", "unacceptable", "inacceptable",
+    )
+    if any(k in q for k in escalation_keywords):
+        route = ["InventoryAgent", "EscalationAgent", "CommunicationAgent"] if order_id else ["EscalationAgent", "CommunicationAgent"]
+        return {"intent": "human_escalation", "route": route, "order_id": order_id}
+
     # Multi-turn follow-up: if the previous turn asked the customer for their return reason
     pending_refund = (prev_state or {}).get("refund_agent")
     if (
@@ -175,8 +194,8 @@ def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) ->
         route = ["Calculator", "CommunicationAgent"]
         intent = "price_calculation"
     else:
-        route = ["PolicyAgent", "CommunicationAgent"]
-        intent = "general_support"
+        route = ["CommunicationAgent"]
+        intent = "out_of_scope"
 
     return {"intent": intent, "route": route, "order_id": order_id}
 
@@ -273,15 +292,18 @@ def run_multi_agent_pipeline(
         orch_raw = _call_gemini(
             system_prompt=(
                 "You are NovaMart-Orchestrator (temp=0.0). Classify the customer request and output STRICT JSON:\n"
-                '{"intent": "return_refund_request|return_reason_confirmation|order_status_inquiry|policy_inquiry|price_calculation|general_support", '
-                '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "Calculator"?, "CommunicationAgent"], '
+                '{"intent": "small_talk_greeting|out_of_scope|human_escalation|return_refund_request|return_reason_confirmation|order_status_inquiry|policy_inquiry|price_calculation", '
+                '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "EscalationAgent"?, "Calculator"?, "CommunicationAgent"], '
                 '"order_id": "ORD-XXXXX" or null}\n'
                 "Rules:\n"
-                "1. New return/refund requests route to InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
-                "2. Follow-up providing a return reason routes to RefundAgent -> CommunicationAgent (intent: return_reason_confirmation).\n"
-                "3. Order lookups route to InventoryAgent -> CommunicationAgent.\n"
-                "4. Policy/warranty/shipping/tier questions route to PolicyAgent -> CommunicationAgent.\n"
-                "5. Price/discount calculations route to Calculator -> CommunicationAgent.\n"
+                "1. Greetings, gratitude, compliments, small talk ('hello', 'thanks', 'I love you') -> intent 'small_talk_greeting', route ['CommunicationAgent'] ONLY (do NOT query KBs).\n"
+                "2. Unrelated/off-topic messages -> intent 'out_of_scope', route ['CommunicationAgent'] ONLY.\n"
+                "3. Requests for a human agent, damaged/lost items, or angry complaints -> intent 'human_escalation', route ['EscalationAgent', 'CommunicationAgent'] (include 'InventoryAgent' first if order_id present).\n"
+                "4. New return/refund requests -> InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
+                "5. Follow-up providing a return reason -> intent 'return_reason_confirmation', route ['RefundAgent', 'CommunicationAgent'].\n"
+                "6. Order lookups -> InventoryAgent -> CommunicationAgent.\n"
+                "7. Policy/warranty/shipping/tier questions -> PolicyAgent -> CommunicationAgent.\n"
+                "8. Price/discount calculations -> Calculator -> CommunicationAgent.\n"
                 "Always end with CommunicationAgent." + pending_note
             ),
             user_prompt=(
@@ -510,6 +532,40 @@ def run_multi_agent_pipeline(
                 state_transition=f"v{v_prev} → v{current_version}",
             )
 
+    # ── STEP 4c: EscalationAgent (Human Handoff & Priority Ticket) ──────────
+    if "EscalationAgent" in route_steps:
+        t_esc = time.perf_counter()
+        customer = database.get_customer(customer_id)
+        tier = customer["tier"] if customer else "Standard"
+        priority = "URGENT" if tier == "Premium" else "HIGH"
+        sla_hours = 4 if tier == "Premium" else 24
+        ticket_id = f"TKT-{uuid.uuid4().hex[:6].upper()}"
+        ticket = database.create_support_ticket(
+            ticket_id=ticket_id,
+            session_id=session_id,
+            customer_id=customer_id,
+            priority=priority,
+            category="HUMAN_HANDOFF",
+            summary=sanitized_query[:300],
+        )
+        ticket["sla_hours"] = sla_hours
+        ticket["tier"] = tier
+        database.update_workflow_state_optimistic(
+            session_id, "escalation_agent", ticket, expected_version=current_version
+        )
+        v_prev = current_version
+        current_version += 1
+        tracer.add_span(
+            node="EscalationAgent",
+            parent="NovaMart-Orchestrator",
+            role="Human Handoff & SLA Ticketing",
+            model=model_label,
+            duration_ms=(time.perf_counter() - t_esc) * 1000,
+            status="OK",
+            summary=f"Created ticket {ticket_id} (Priority: {priority}, SLA: {sla_hours}h)",
+            state_transition=f"v{v_prev} → v{current_version}",
+        )
+
     # ── STEP 5: CommunicationAgent (Final Customer-Facing Synthesis) ────────
     t_comm = time.perf_counter()
     full_state = database.read_workflow_state(session_id) or {}
@@ -571,6 +627,30 @@ def run_multi_agent_pipeline(
 
 def _fallback_synthesize(intent: str, state: Dict[str, Any]) -> str:
     """Grounded deterministic response when running without a Gemini API key."""
+    if intent == "small_talk_greeting":
+        return (
+            "That's very kind of you — glad to be helpful! 😊\n\n"
+            "I'm NovaMart's AI Support Assistant. Whenever you need help with an **order status**, "
+            "a **return/refund**, **shipping & warranty policies**, or connecting with a **human specialist**, just let me know!"
+        )
+
+    if intent == "out_of_scope":
+        return (
+            "I appreciate you reaching out! I'm specifically trained to assist with **NovaMart customer support** "
+            "(order tracking, returns & refunds, shipping/warranty policies, and price estimates).\n\n"
+            "Could you let me know how I can help with your NovaMart order or account?"
+        )
+
+    if intent == "human_escalation" and "escalation_agent" in state:
+        tkt = state["escalation_agent"]
+        return (
+            f"I understand this needs direct attention from a specialist. I have escalated your case and created a priority support ticket:\n\n"
+            f"- **Ticket ID:** `{tkt['ticket_id']}`\n"
+            f"- **Priority:** **{tkt['priority']}** ({tkt.get('tier', 'Standard')} Tier)\n"
+            f"- **Guaranteed Response SLA:** Within **{tkt.get('sla_hours', 24)} hours**\n"
+            f"- **Status:** Open — full conversation context attached so you won't have to repeat yourself."
+        )
+
     if intent == "return_reason_confirmation" and "refund_agent" in state:
         ref = state["refund_agent"]
         return (

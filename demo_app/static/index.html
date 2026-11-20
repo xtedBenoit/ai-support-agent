@@ -157,7 +157,7 @@
         </div>
 
         <div class="bg-slate-950/90 border border-slate-800/90 rounded-lg p-2 overflow-x-auto">
-          <svg id="serviceMap" viewBox="0 0 640 310" class="w-full h-auto min-w-[500px]">
+          <svg id="serviceMap" viewBox="0 0 640 340" class="w-full h-auto min-w-[500px]">
             <!-- Edges -->
             <line id="edge-Client-BedrockGuardrail" x1="65" y1="155" x2="140" y2="155" class="edge-idle" />
             <line id="edge-BedrockGuardrail-NovaMart-Orchestrator" x1="210" y1="155" x2="275" y2="155" class="edge-idle" />
@@ -165,8 +165,9 @@
             <line id="edge-NovaMart-Orchestrator-InventoryAgent" x1="355" y1="135" x2="430" y2="48" class="edge-idle" />
             <line id="edge-NovaMart-Orchestrator-RefundAgent" x1="355" y1="145" x2="430" y2="108" class="edge-idle" />
             <line id="edge-NovaMart-Orchestrator-PolicyAgent" x1="355" y1="155" x2="430" y2="168" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-CalculatorTool" x1="355" y1="165" x2="430" y2="225" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-CommunicationAgent" x1="355" y1="175" x2="430" y2="280" class="edge-idle" />
+            <line id="edge-NovaMart-Orchestrator-EscalationAgent" x1="355" y1="162" x2="430" y2="215" class="edge-idle" />
+            <line id="edge-NovaMart-Orchestrator-CalculatorTool" x1="355" y1="168" x2="430" y2="255" class="edge-idle" />
+            <line id="edge-NovaMart-Orchestrator-CommunicationAgent" x1="355" y1="175" x2="430" y2="292" class="edge-idle" />
 
             <line id="edge-PolicyAgent-KnowledgeBase:returns" x1="510" y1="155" x2="565" y2="115" class="edge-idle" />
             <line id="edge-PolicyAgent-KnowledgeBase:shipping" x1="510" y1="168" x2="565" y2="168" class="edge-idle" />
@@ -209,16 +210,22 @@
               <text x="45" y="32" text-anchor="middle" fill="#94a3b8" font-size="8">Parallel RAG</text>
             </g>
 
-            <g transform="translate(425, 206)">
-              <rect id="node-CalculatorTool" width="90" height="40" rx="8" class="node-idle" />
-              <text x="45" y="18" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-weight="600">Calculator</text>
-              <text x="45" y="30" text-anchor="middle" fill="#94a3b8" font-size="8">Tool</text>
+            <g transform="translate(425, 196)">
+              <rect id="node-EscalationAgent" width="90" height="36" rx="8" class="node-idle" />
+              <text x="45" y="16" text-anchor="middle" fill="#e2e8f0" font-size="9" font-weight="600">Escalation</text>
+              <text x="45" y="28" text-anchor="middle" fill="#94a3b8" font-size="7.5">Human Ticket</text>
             </g>
 
-            <g transform="translate(425, 260)">
-              <rect id="node-CommunicationAgent" width="90" height="42" rx="8" class="node-idle" />
-              <text x="45" y="19" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-weight="600">CommAgent</text>
-              <text x="45" y="32" text-anchor="middle" fill="#94a3b8" font-size="8">Synthesis</text>
+            <g transform="translate(425, 238)">
+              <rect id="node-CalculatorTool" width="90" height="36" rx="8" class="node-idle" />
+              <text x="45" y="16" text-anchor="middle" fill="#e2e8f0" font-size="9" font-weight="600">Calculator</text>
+              <text x="45" y="28" text-anchor="middle" fill="#94a3b8" font-size="7.5">Tool</text>
+            </g>
+
+            <g transform="translate(425, 280)">
+              <rect id="node-CommunicationAgent" width="90" height="40" rx="8" class="node-idle" />
+              <text x="45" y="18" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-weight="600">CommAgent</text>
+              <text x="45" y="30" text-anchor="middle" fill="#94a3b8" font-size="8">Synthesis</text>
             </g>
 
             <!-- 3 Parallel Knowledge Bases -->

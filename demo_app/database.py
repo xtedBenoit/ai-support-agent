@@ -127,6 +127,17 @@ def init_db() -> None:
                 content TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS support_tickets (
+                ticket_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                customer_id TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                category TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                created_at TEXT NOT NULL
+            );
             """
         )
 
@@ -338,5 +349,40 @@ def get_session_messages(session_id: str, limit: int = 10) -> List[Dict[str, str
             (session_id, limit),
         ).fetchall()
         return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+    finally:
+        conn.close()
+
+
+def create_support_ticket(
+    ticket_id: str,
+    session_id: str,
+    customer_id: str,
+    priority: str,
+    category: str,
+    summary: str,
+) -> Dict[str, Any]:
+    """Create a real escalated support ticket for human agent handoff."""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO support_tickets
+            (ticket_id, session_id, customer_id, priority, category, summary, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?)
+            """,
+            (ticket_id, session_id, customer_id, priority, category, summary, now),
+        )
+        conn.commit()
+        return {
+            "ticket_id": ticket_id,
+            "session_id": session_id,
+            "customer_id": customer_id,
+            "priority": priority,
+            "category": category,
+            "summary": summary,
+            "status": "OPEN",
+            "created_at": now,
+        }
     finally:
         conn.close()
