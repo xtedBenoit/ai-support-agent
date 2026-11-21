@@ -1,42 +1,54 @@
 """
 server.py
 =========
-FastAPI backend for the NovaMart Enterprise Multi-Agent Live Showcase.
-Includes:
-  - In-memory sliding-window IP rate limiter (protects free-tier Gemini API quota)
-  - Optional BYOK (`X-Gemini-Key` header) so visitors can test with their own key
-  - Live distributed trace payload returned alongside every response
-  - Static frontend served at `/`
+Production FastAPI Backend for NovaMart Enterprise Multi-Agent Customer Support.
 
-Run locally:
-    uvicorn demo_app.server:app --reload --port 8000
+Key Capabilities:
+  - Zero-Trust HS256 JWT / Cognito JWKS Auth (`customer_id` locked to JWT `sub`)
+  - Real-Time SSE Streaming (`POST /api/chat/stream`: status -> tokens -> trace -> done)
+  - RBAC Back-Office API (`agent`, `supervisor`, `admin`) for Tickets, Refunds & Audit Log
+  - Observability Metrics API (P50/P95 latencies, autonomous/escalation %, cost, CI judge score)
+  - Verified WhatsApp & Telegram Webhooks (`demo_app/webhooks.py`)
+  - Long-Term Customer Memory with GDPR Right-to-Erasure (`GET`/`DELETE /api/memory`)
 """
 
+import asyncio
+import json
 import os
+import queue
+import threading
 import time
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Deque, Dict, Optional
+from typing import Any, Deque, Dict, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-from demo_app import database, gemini_orchestrator  # noqa: E402
+from demo_app import audit, auth, database, gemini_orchestrator, webhooks  # noqa: E402
 
 # ── Rate Limiter (protects public Gemini API quota) ──────────────────────────
-RATE_LIMIT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_PER_HOUR", "20"))
+RATE_LIMIT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_PER_HOUR", "120"))
 RATE_LIMIT_WINDOW_SEC = 3600
 _ip_hits: Dict[str, Deque[float]] = defaultdict(deque)
 
 
+def reset_rate_limit() -> None:
+    """Clear in-memory IP rate limit buckets (used by automated tests)."""
+    _ip_hits.clear()
+
+
 def _check_rate_limit(client_ip: str) -> int:
+    if os.getenv("DISABLE_RATE_LIMIT") == "1":
+        return RATE_LIMIT_MAX_REQUESTS
     now = time.time()
     q = _ip_hits[client_ip]
     while q and now - q[0] > RATE_LIMIT_WINDOW_SEC:
@@ -45,18 +57,29 @@ def _check_rate_limit(client_ip: str) -> int:
         raise HTTPException(
             status_code=429,
             detail=(
-                f"Rate limit reached ({RATE_LIMIT_MAX_REQUESTS} requests/hour per IP) "
-                "to protect the free-tier Gemini API quota. Try again later or supply your own Gemini API key."
+                f"Rate limit reached ({RATE_LIMIT_MAX_REQUESTS} requests/hour per IP). "
+                "Try again later or supply your own Gemini API key."
             ),
         )
     q.append(now)
     return RATE_LIMIT_MAX_REQUESTS - len(q)
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    database.init_db()
+    yield
+
+
 app = FastAPI(
-    title="NovaMart Multi-Agent Customer Support Console",
-    version="1.0.0",
-    description="Production-grade 5-agent hierarchical architecture (AWS Bedrock AgentCore + Gemini Live Demo Adapter).",
+    title="NovaMart Enterprise Multi-Agent Support Platform",
+    version="2.0.0",
+    description=(
+        "Production-ready Multi-Agent AI system with JWT/RBAC Identity, HITL Refund Approval Queue, "
+        "Contextual Grounding, Append-Only Audit Log, Bilingual FR/EN Parallel RAG, SSE Streaming, "
+        "and Signed Webhooks."
+    ),
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -69,18 +92,30 @@ app.add_middleware(
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.include_router(webhooks.router)
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    database.init_db()
+# ── Pydantic Schemas (No untrusted `customer_id` field accepted!) ────────────
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(default="demo123", min_length=1, max_length=128)
 
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=1500)
-    customer_id: str = Field(default="CUST-001", pattern=r"^CUST-\d{3}$")
     session_id: Optional[str] = Field(default=None, max_length=64)
 
+
+class ResolveTicketRequest(BaseModel):
+    resolution_note: str = Field(default="", max_length=500)
+
+
+class RefundDecisionRequest(BaseModel):
+    decision_note: str = Field(default="", max_length=500)
+
+
+# ── Public & Auth Endpoints ──────────────────────────────────────────────────
 
 @app.get("/")
 def index() -> FileResponse:
@@ -92,38 +127,336 @@ def health() -> dict:
     has_key = bool(os.getenv("GEMINI_API_KEY", "").strip())
     return {
         "status": "healthy",
+        "version": "2.0.0",
         "mode": "GEMINI_LIVE" if has_key else "DEMO_FALLBACK",
+        "auth_mode": os.getenv("AUTH_MODE", auth.AUTH_MODE),
         "model": gemini_orchestrator.GEMINI_MODEL_DEFAULT,
+        "refund_auto_threshold": gemini_orchestrator.REFUND_AUTO_THRESHOLD,
+        "confidence_threshold": gemini_orchestrator.CONFIDENCE_THRESHOLD,
         "rate_limit_per_hour": RATE_LIMIT_MAX_REQUESTS,
         "agents": [
+            "BedrockGuardrail",
+            "IdentityAuthZ",
             "NovaMart-Orchestrator",
             "InventoryAgent",
             "RefundAgent",
             "PolicyAgent",
+            "EscalationAgent",
+            "CalculatorTool",
             "CommunicationAgent",
         ],
         "knowledge_bases": ["returns", "shipping", "warranty"],
+        "languages": ["fr", "en"],
     }
 
 
 @app.get("/api/customers")
 def list_customers() -> dict:
+    """Return synthetic customer directory for demo profile inspection."""
     return {"customers": database.get_all_customers_with_orders()}
+
+
+@app.get("/api/auth/demo-accounts")
+def demo_accounts() -> dict:
+    return {"accounts": auth.list_public_demo_accounts()}
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest) -> dict:
+    user = auth.authenticate_demo_user(payload.identifier, payload.password)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid synthetic credentials.",
+        )
+    token = auth.create_access_token(user)
+    audit.record_audit(
+        trace_id="auth-login",
+        session_id="auth",
+        actor_id=user["sub"],
+        actor_role=user["role"],
+        action="AUTH_LOGIN",
+        tool_name="JWTAuthService",
+        input_data={"identifier": payload.identifier},
+        output_data={"sub": user["sub"], "role": user["role"]},
+        decision="TOKEN_ISSUED",
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@app.get("/api/auth/me")
+def get_me(current_user: Dict[str, Any] = Depends(auth.get_current_user)) -> dict:
+    return {"user": current_user}
+
+
+# ── Authenticated Customer Endpoints (JWT `sub` strictly scoped) ─────────────
+
+@app.get("/api/me/orders")
+def get_my_orders(current_user: Dict[str, Any] = Depends(auth.get_current_user)) -> dict:
+    customer_id = current_user["sub"]
+    return {
+        "customer_id": customer_id,
+        "customer": database.get_customer(customer_id),
+        "orders": database.list_customer_orders(customer_id),
+    }
 
 
 @app.post("/api/chat")
 def chat(
     payload: ChatRequest,
     request: Request,
+    current_user: Dict[str, Any] = Depends(auth.get_current_user),
     x_gemini_key: Optional[str] = Header(default=None),
 ) -> dict:
     client_ip = request.client.host if request.client else "unknown"
     remaining = _check_rate_limit(client_ip)
     result = gemini_orchestrator.run_multi_agent_pipeline(
         query=payload.message,
-        customer_id=payload.customer_id,
+        customer_id=current_user["sub"],
         session_id=payload.session_id,
         api_key=x_gemini_key,
+        actor_role=current_user["role"],
+        channel="web",
     )
     result["rate_limit_remaining"] = remaining
     return result
+
+
+def _format_sse(event_name: str, data: Any) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(
+    payload: ChatRequest,
+    request: Request,
+    current_user: Dict[str, Any] = Depends(auth.get_current_user),
+    x_gemini_key: Optional[str] = Header(default=None),
+) -> StreamingResponse:
+    client_ip = request.client.host if request.client else "unknown"
+    remaining = _check_rate_limit(client_ip)
+
+    ev_queue: queue.Queue = queue.Queue()
+
+    def _on_event(ev_type: str, data: Dict[str, Any]) -> None:
+        ev_queue.put((ev_type, data))
+
+    def _worker() -> None:
+        try:
+            res = gemini_orchestrator.run_multi_agent_pipeline(
+                query=payload.message,
+                customer_id=current_user["sub"],
+                session_id=payload.session_id,
+                api_key=x_gemini_key,
+                actor_role=current_user["role"],
+                channel="web_sse",
+                on_event=_on_event,
+            )
+            res["rate_limit_remaining"] = remaining
+            ev_queue.put(("_result", res))
+        except Exception as exc:
+            ev_queue.put(("_error", {"detail": str(exc)}))
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    async def event_generator():
+        while True:
+            try:
+                ev_type, data = await asyncio.to_thread(ev_queue.get, True, 0.05)
+            except queue.Empty:
+                await asyncio.sleep(0.01)
+                continue
+
+            if ev_type == "_error":
+                yield _format_sse("error", data)
+                break
+
+            if ev_type == "_result":
+                text = data.get("response", "")
+                words = text.split(" ")
+                chunk_size = 5
+                for i in range(0, len(words), chunk_size):
+                    chunk = " ".join(words[i : i + chunk_size])
+                    if i + chunk_size < len(words):
+                        chunk += " "
+                    yield _format_sse("token", {"chunk": chunk})
+
+                yield _format_sse(
+                    "trace",
+                    {
+                        "session_id": data.get("session_id"),
+                        "trace": data.get("trace"),
+                        "workflow_state": data.get("workflow_state"),
+                        "confidence": data.get("confidence"),
+                        "grounding": data.get("grounding"),
+                        "language": data.get("language"),
+                        "intent": data.get("intent"),
+                        "emotion": data.get("emotion"),
+                        "fraud_flag": data.get("fraud_flag"),
+                        "security_event": data.get("security_event"),
+                        "refund_approval": data.get("refund_approval"),
+                        "escalation_ticket": data.get("escalation_ticket"),
+                    },
+                )
+                yield _format_sse("done", data)
+                break
+
+            yield _format_sse(ev_type, data)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ── Long-Term Memory & GDPR Right-to-Erasure ─────────────────────────────────
+
+@app.get("/api/memory")
+def get_memory(current_user: Dict[str, Any] = Depends(auth.get_current_user)) -> dict:
+    customer_id = current_user["sub"]
+    return {
+        "customer_id": customer_id,
+        "memories": database.get_customer_memories(customer_id),
+    }
+
+
+@app.delete("/api/memory")
+def delete_memory(current_user: Dict[str, Any] = Depends(auth.get_current_user)) -> dict:
+    customer_id = current_user["sub"]
+    counts = database.delete_customer_memory(customer_id)
+    audit.record_audit(
+        trace_id="gdpr-erase",
+        session_id="memory",
+        actor_id=customer_id,
+        actor_role=current_user["role"],
+        action="GDPR_MEMORY_ERASED",
+        tool_name="MemoryService",
+        input_data={"customer_id": customer_id},
+        output_data=counts,
+        decision="ERASED",
+    )
+    return {"customer_id": customer_id, "status": "erased", **counts}
+
+
+# ── Back-Office RBAC Endpoints ───────────────────────────────────────────────
+
+@app.get("/api/backoffice/tickets")
+def backoffice_list_tickets(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    current_user: Dict[str, Any] = Depends(auth.require_roles("agent", "supervisor", "admin")),
+) -> dict:
+    tickets = database.list_support_tickets(status=status_filter)
+    return {"tickets": tickets, "viewer": current_user["sub"], "role": current_user["role"]}
+
+
+@app.post("/api/backoffice/tickets/{ticket_id}/resolve")
+def backoffice_resolve_ticket(
+    ticket_id: str,
+    payload: ResolveTicketRequest,
+    current_user: Dict[str, Any] = Depends(auth.require_roles("agent", "supervisor", "admin")),
+) -> dict:
+    updated = database.resolve_support_ticket(
+        ticket_id=ticket_id,
+        resolved_by=current_user["sub"],
+        resolution_note=payload.resolution_note,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Ticket '{ticket_id}' not found.")
+
+    audit.record_audit(
+        trace_id=f"ticket-{ticket_id}",
+        session_id=updated.get("session_id", "backoffice"),
+        actor_id=current_user["sub"],
+        actor_role=current_user["role"],
+        action="TICKET_RESOLVED",
+        tool_name="BackOfficeTickets",
+        input_data={"ticket_id": ticket_id, "note": payload.resolution_note},
+        output_data={"status": "RESOLVED", "resolved_by": current_user["sub"]},
+        decision="RESOLVED",
+    )
+    return {"ticket": updated}
+
+
+@app.get("/api/backoffice/refunds")
+def backoffice_list_refunds(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    current_user: Dict[str, Any] = Depends(auth.require_roles("agent", "supervisor", "admin")),
+) -> dict:
+    refunds = database.list_refund_approvals(status=status_filter)
+    return {"refunds": refunds, "viewer": current_user["sub"], "role": current_user["role"]}
+
+
+def _handle_refund_decision(
+    approval_id: str,
+    decision: str,
+    payload: RefundDecisionRequest,
+    current_user: Dict[str, Any],
+) -> dict:
+    try:
+        updated = database.decide_refund_approval(
+            approval_id=approval_id,
+            decision=decision,
+            decided_by=current_user["sub"],
+            decision_note=payload.decision_note,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    audit.record_audit(
+        trace_id=updated.get("trace_id", approval_id),
+        session_id=updated.get("session_id", "backoffice"),
+        actor_id=current_user["sub"],
+        actor_role=current_user["role"],
+        action=f"REFUND_SUPERVISOR_{decision}",
+        tool_name="BackOfficeRefundHITL",
+        input_data={"approval_id": approval_id, "note": payload.decision_note},
+        output_data={
+            "order_id": updated["order_id"],
+            "amount": updated["amount"],
+            "status": updated["status"],
+        },
+        decision=decision,
+    )
+    return {"refund": updated}
+
+
+@app.post("/api/backoffice/refunds/{approval_id}/approve")
+def backoffice_approve_refund(
+    approval_id: str,
+    payload: RefundDecisionRequest = RefundDecisionRequest(),
+    current_user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> dict:
+    return _handle_refund_decision(approval_id, "APPROVED", payload, current_user)
+
+
+@app.post("/api/backoffice/refunds/{approval_id}/reject")
+def backoffice_reject_refund(
+    approval_id: str,
+    payload: RefundDecisionRequest = RefundDecisionRequest(),
+    current_user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> dict:
+    return _handle_refund_decision(approval_id, "REJECTED", payload, current_user)
+
+
+@app.get("/api/backoffice/audit")
+def backoffice_list_audit(
+    limit: int = Query(default=100, ge=1, le=500),
+    action: Optional[str] = Query(default=None),
+    current_user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> dict:
+    entries = audit.list_audit_logs(limit=limit, action=action)
+    return {"audit_logs": entries, "viewer": current_user["sub"], "role": current_user["role"]}
+
+
+# ── Observability & Metrics ──────────────────────────────────────────────────
+
+@app.get("/api/metrics")
+def get_metrics() -> dict:
+    return database.get_metrics_summary(eval_report_path=BASE_DIR / "eval" / "latest_report.json")

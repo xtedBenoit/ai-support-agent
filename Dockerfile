@@ -6,8 +6,9 @@ WORKDIR /app
 COPY demo_app/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy demo application
+# Copy demo application & CI eval report (for /api/metrics showcase)
 COPY demo_app/ ./demo_app/
+COPY eval/ ./eval/
 
 # Default port 7860 works out of the box on Hugging Face Spaces;
 # Render/Railway override via $PORT automatically.

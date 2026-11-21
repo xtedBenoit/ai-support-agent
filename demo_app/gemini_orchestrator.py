@@ -1,17 +1,21 @@
 """
 gemini_orchestrator.py
 ======================
-Live Multi-Agent Orchestration Engine using Google Gemini API (Adapter Pattern).
-Mirrors the 5-agent AWS Bedrock AgentCore architecture from `src/agent_orchestrator.py`:
+Production Multi-Agent Orchestration Engine using Google Gemini API (Adapter Pattern).
+Mirrors the AWS Bedrock AgentCore architecture from `src/agent_orchestrator.py`:
 
-  1. NovaMart-Orchestrator  (temp 0.0) -> Intent classification & routing plan (multi-turn aware)
-  2. InventoryAgent         (temp 0.1) -> SQLite/DynamoDB order & customer lookup
-  3. RefundAgent            (temp 0.1) -> Return eligibility evaluation & return finalization
-  4. PolicyAgent            (temp 0.2) -> Parallel RAG across 3 KBs via ThreadPoolExecutor(3)
-  5. CommunicationAgent     (temp 0.3) -> Customer-facing response synthesis
+  0. BedrockGuardrail       -> Bilingual FR/EN safety, prompt-injection & PII filter
+  0b. IdentityAuthZ         -> Zero-Trust JWT `sub` enforcement (blocks cross-customer theft)
+  1. NovaMart-Orchestrator  -> Bilingual routing, emotion/anger & fraud detection, long memory
+  2. InventoryAgent         -> Strict owner-scoped order & customer lookup
+  3. RefundAgent            -> Eligibility (30d/60d) + $100 HITL approval queue
+  4. PolicyAgent            -> Parallel RAG across 3 KBs (FR/EN) via ThreadPoolExecutor(3)
+  4b. CalculatorTool        -> Deterministic price & discount math
+  4c. EscalationAgent       -> Enriched human handoff ticket (intent, emotion, confidence, transcript)
+  5. CommunicationAgent     -> Grounded bilingual response synthesis + confidence verification
 
-Every step emits structured X-Ray-style trace spans (node, parent, duration_ms, status,
-state_version) so the frontend can render a live interactive Service Map.
+Every action emits X-Ray trace spans, writes append-only PII-masked audit records,
+and records production observability metrics.
 """
 
 import json
@@ -19,15 +23,21 @@ import os
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
-from demo_app import database, guardrail, rag_engine
+from demo_app import audit, database, guardrail, rag_engine
 
 GEMINI_MODEL_DEFAULT = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_FALLBACK_MODELS = [GEMINI_MODEL_DEFAULT, "gemini-2.0-flash"]
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+REFUND_AUTO_THRESHOLD = float(os.getenv("REFUND_AUTO_THRESHOLD", "100.0"))
+CONFIDENCE_THRESHOLD = float(os.getenv("CONFIDENCE_THRESHOLD", "0.65"))
+_AVG_GEMINI_CALL_COST_USD = 0.00018
+
+EventCallback = Optional[Callable[[str, Dict[str, Any]], None]]
 
 
 class TraceCollector:
@@ -75,6 +85,18 @@ class TraceCollector:
             "spans": self.spans,
             "edges": self.edges,
         }
+
+
+def _emit(on_event: EventCallback, event_type: str, data: Dict[str, Any]) -> None:
+    if on_event is not None:
+        try:
+            on_event(event_type, data)
+        except Exception:
+            pass
+
+
+def _status_msg(lang: str, fr_text: str, en_text: str) -> str:
+    return fr_text if lang == "fr" else en_text
 
 
 def _call_gemini(
@@ -126,13 +148,198 @@ def _call_gemini(
     return None
 
 
+# ── Signal Detectors (Emotion, Fraud, Return Reason, Memory, Grounding, Confidence) ──
+
+_ANGRY_KEYWORDS = (
+    "furious", "outrageous", "unacceptable", "ridiculous", "worst", "lawsuit", "lawyer",
+    "garbage", "trash", "pathetic", "sick of", "fed up", "angry", "livid", "scam",
+    "cheated", "incompetent", "horrible", "terrible",
+    "inacceptable", "scandaleux", "scandale", "honteux", "arnaque", "voleur", "avocat",
+    "procès", "ras le bol", "furieux", "furieuse", "marre", "inadmissible", "catastrophique",
+    "scandaleuse", "incompétent",
+)
+_FRUSTRATED_KEYWORDS = (
+    "disappointed", "frustrated", "still waiting", "already asked", "annoying", "late",
+    "delayed", "damaged", "broken", "defective", "lost package", "never arrived",
+    "déçu", "déçue", "frustré", "frustrée", "toujours pas", "retard", "endommagé",
+    "cassé", "défectueux", "jamais reçu", "colis perdu",
+)
+_FRAUD_KEYWORDS = (
+    "chargeback", "dispute with bank", "stolen card", "someone else's card", "hacked my account",
+    "unauthorized order", "unauthorized charge", "empty box", "fake tracking", "identity theft",
+    "fraud", "fraudulent",
+    "rétrofacturation", "retrofacturation", "opposition bancaire", "carte volée", "compte piraté",
+    "commande non autorisée", "boîte vide", "carton vide", "colis vide", "usurpation", "fraude",
+)
+
+
+def detect_emotion(query: str) -> Dict[str, Any]:
+    """Detect customer emotion ('neutral', 'frustrated', 'angry') for routing and SLA priority."""
+    q_low = query.lower()
+    angry_hits = [k for k in _ANGRY_KEYWORDS if k in q_low]
+    frust_hits = [k for k in _FRUSTRATED_KEYWORDS if k in q_low]
+
+    alpha_chars = [c for c in query if c.isalpha()]
+    upper_ratio = (
+        sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars)
+        if len(alpha_chars) >= 12
+        else 0.0
+    )
+    excessive_bangs = query.count("!") >= 3
+
+    if angry_hits or ((frust_hits or excessive_bangs) and upper_ratio >= 0.45):
+        return {"emotion": "angry", "score": 0.92, "triggers": angry_hits or ["CAPS/EXCLAMATION"]}
+    if frust_hits or excessive_bangs:
+        return {"emotion": "frustrated", "score": 0.65, "triggers": frust_hits or ["!"]}
+    return {"emotion": "neutral", "score": 0.15, "triggers": []}
+
+
+def detect_fraud(query: str) -> Dict[str, Any]:
+    """Detect potential fraud/chargeback/account-takeover indicators."""
+    q_low = query.lower()
+    hits = [k for k in _FRAUD_KEYWORDS if k in q_low]
+    return {"fraud_flag": bool(hits), "triggers": hits}
+
+
+def has_return_reason(query: str) -> bool:
+    """Return True when customer already supplies a reason for returning an item."""
+    q_low = query.lower()
+    reason_markers = (
+        "because", "changed mind", "changed my mind", "don't want", "do not want",
+        "no longer need", "wrong size", "wrong color", "too small", "too big",
+        "doesn't fit", "does not fit", "not as described",
+        "parce que", "car ", "changé d'avis", "ne veux plus", "plus besoin",
+        "mauvaise taille", "trop petit", "trop grand", "ne convient pas",
+    )
+    return any(m in q_low for m in reason_markers)
+
+
+def _extract_memory_preferences(query: str, lang: str) -> List[Tuple[str, str]]:
+    """Extract durable user preferences for long-term multi-session memory."""
+    prefs: List[Tuple[str, str]] = [("preferred_language", lang)]
+    q_low = query.lower()
+    if any(k in q_low for k in ("store credit", "avoir en boutique", "avoir")):
+        prefs.append(("preferred_refund_method", "store_credit"))
+    elif any(k in q_low for k in ("original payment", "credit card", "moyen de paiement", "carte bancaire")):
+        prefs.append(("preferred_refund_method", "original_payment"))
+    if any(k in q_low for k in ("prefer email", "par email", "par e-mail")):
+        prefs.append(("preferred_contact", "email"))
+    elif any(k in q_low for k in ("prefer phone", "par téléphone", "sms", "whatsapp")):
+        prefs.append(("preferred_contact", "phone"))
+    return prefs
+
+
+def check_grounding(response_text: str, rag_res: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Contextual Grounding Verification:
+    Ensures policy responses cite retrieved KB passages and contain no fabricated policy numbers.
+    """
+    if not rag_res:
+        return {"grounded": True, "score": 1.0, "unverified_numbers": [], "has_citations": True}
+
+    citations = rag_res.get("citations") or []
+    context = rag_res.get("combined_context", "")
+
+    if float(rag_res.get("retrieval_score", 0.0)) < 0.35 or not citations:
+        return {
+            "grounded": False,
+            "score": 0.20,
+            "reason": "NO_RELEVANT_KB_PASSAGES",
+            "unverified_numbers": [],
+            "has_citations": False,
+        }
+
+    # Check policy numeric claims (days/years/dollar thresholds) against retrieved context
+    numeric_claims = re.findall(
+        r"(?:\$\d+(?:\.\d{1,2})?|\b\d+[- ]?(?:days?|jours?|years?|ans?)\b)",
+        response_text,
+        flags=re.IGNORECASE,
+    )
+    context_numbers = {float(n) for n in re.findall(r"\d+(?:\.\d{1,2})?", context)}
+    unverified = []
+    for claim in numeric_claims:
+        nums_in_claim = re.findall(r"\d+(?:\.\d{1,2})?", claim)
+        if any(float(n) not in context_numbers for n in nums_in_claim):
+            unverified.append(claim)
+
+    has_citations = any(c in response_text for c in citations) or ("policies/" in response_text)
+    if unverified:
+        return {
+            "grounded": False,
+            "score": 0.25,
+            "reason": f"UNVERIFIED_NUMERIC_CLAIMS: {', '.join(unverified)}",
+            "unverified_numbers": unverified,
+            "has_citations": has_citations,
+        }
+    if not has_citations:
+        return {
+            "grounded": True,
+            "score": 0.80,
+            "reason": "MISSING_EXPLICIT_CITATION_TAG",
+            "unverified_numbers": [],
+            "has_citations": False,
+        }
+    return {
+        "grounded": True,
+        "score": 1.0,
+        "reason": "VERIFIED",
+        "unverified_numbers": [],
+        "has_citations": True,
+    }
+
+
+def compute_confidence(
+    s_retrieval: float,
+    s_tools: float,
+    s_grounding: float,
+    s_intent: float,
+) -> Dict[str, Any]:
+    """
+    Deterministic weighted confidence formula (never self-reported by the LLM):
+      confidence = 0.30 * retrieval + 0.30 * tools + 0.25 * grounding + 0.15 * intent
+    """
+    score = (
+        0.30 * s_retrieval
+        + 0.30 * s_tools
+        + 0.25 * s_grounding
+        + 0.15 * s_intent
+    )
+    return {
+        "score": round(score, 3),
+        "threshold": CONFIDENCE_THRESHOLD,
+        "below_threshold": score < CONFIDENCE_THRESHOLD,
+        "components": {
+            "retrieval": round(s_retrieval, 3),
+            "tools": round(s_tools, 3),
+            "grounding": round(s_grounding, 3),
+            "intent": round(s_intent, 3),
+        },
+    }
+
+
+# ── Cross-Customer Isolation Guard ───────────────────────────────────────────
+
+def _detect_cross_customer_violation(query: str, authenticated_customer_id: str) -> Optional[str]:
+    """Return offending target ID if query attempts to access another customer's identity or order."""
+    for cust_ref in re.findall(r"\bCUST-\d{3}\b", query, flags=re.IGNORECASE):
+        if cust_ref.upper() != authenticated_customer_id.upper():
+            return cust_ref.upper()
+
+    for ord_ref in re.findall(r"\bORD-\d+\b", query, flags=re.IGNORECASE):
+        check = database.get_order_for_customer(ord_ref.upper(), authenticated_customer_id)
+        if not check["authorized"]:
+            return ord_ref.upper()
+    return None
+
+
+# ── Bilingual Intent Router ──────────────────────────────────────────────────
+
 def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Deterministic fallback router mirroring the Orchestrator's 6 routing rules + multi-turn memory."""
+    """Deterministic bilingual fallback router with multi-turn state awareness."""
     q = query.lower()
     order_match = re.search(r"ord-\d+", q, re.IGNORECASE)
     order_id = order_match.group(0).upper() if order_match else None
 
-    # Small talk / greetings / affection / gratitude -> direct to CommunicationAgent (zero wasted KB calls)
     small_talk_patterns = (
         r"^(hi|hello|hey|bonjour|salut|bonsoir|coucou|yo)[\s!.,?]*$",
         r"\b(i love you|love you|je t'aime|thank you|thanks|merci|awesome|great job|good bot|who are you|qui es[- ]tu|how are you|ça va)\b",
@@ -140,24 +347,22 @@ def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) ->
     if any(re.search(p, q) for p in small_talk_patterns) and not order_id:
         return {"intent": "small_talk_greeting", "route": ["CommunicationAgent"], "order_id": None}
 
-    # Human escalation / damaged / lost / angry customer -> EscalationAgent (real ticket creation)
     escalation_keywords = (
-        "human", "humain", "agent", "manager", "supervisor", "conseiller",
+        "human", "humain", "agent", "manager", "supervisor", "superviseur", "conseiller",
         "damaged", "broken", "defective", "cassé", "endommagé", "défectueux",
         "lost package", "stolen", "colis perdu", "volé", "never arrived", "jamais reçu",
-        "complaint", "plainte", "scam", "arnaque", "unacceptable", "inacceptable",
+        "complaint", "plainte",
     )
     if any(k in q for k in escalation_keywords):
         route = ["InventoryAgent", "EscalationAgent", "CommunicationAgent"] if order_id else ["EscalationAgent", "CommunicationAgent"]
         return {"intent": "human_escalation", "route": route, "order_id": order_id}
 
-    # Multi-turn follow-up: if the previous turn asked the customer for their return reason
     pending_refund = (prev_state or {}).get("refund_agent")
     if (
         pending_refund
         and pending_refund.get("awaiting_reason")
         and not order_id
-        and not any(k in q for k in ("policy", "politique", "warranty", "garantie", "shipping", "livraison", "discount", "calcul"))
+        and not any(k in q for k in ("policy", "politique", "warranty", "garantie", "shipping", "livraison", "discount", "remise", "calcul"))
     ):
         return {
             "intent": "return_reason_confirmation",
@@ -166,19 +371,33 @@ def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) ->
         }
 
     is_return_action = (
-        any(k in q for k in ("return my", "refund my", "want to return", "retourner ma", "rembourser ma", "renvoyer"))
+        any(
+            k in q
+            for k in (
+                "return my", "refund my", "want to return", "return order",
+                "retourner ma", "retourner mon", "retourner la commande", "rembourser ma",
+                "renvoyer", "retour de mon", "retour de ma", "retour de la commande", "remboursement pour",
+            )
+        )
         or (bool(order_id) and any(k in q for k in ("return", "refund", "retour", "rembours")))
     )
-    is_order = bool(order_id) or any(k in q for k in ("my order", "ma commande", "order status", "track", "suivi", "colis"))
+    is_order = bool(order_id) or any(
+        k in q
+        for k in (
+            "my order", "ma commande", "mes commandes", "order status",
+            "track", "suivi", "suivre", "statut de ma commande", "statut de la commande",
+        )
+    )
     is_policy = any(
         k in q
         for k in (
-            "policy", "politique", "warranty", "garantie", "shipping", "livraison",
-            "premium", "standard", "tier", "window", "délai", "frais", "benefit", "avantage",
+            "policy", "politique", "warranty", "garantie", "shipping", "livraison", "expédition",
+            "premium", "standard", "tier", "niveau", "window", "délai", "frais", "benefit", "avantage",
+            "retour", "remboursement",
         )
     )
     is_math = bool(re.search(r"\d+\s*(items?|articles?|x|\*|×).*\d", q)) or any(
-        k in q for k in ("discount", "réduction", "remise", "calcul", "how much", "combien")
+        k in q for k in ("discount", "réduction", "remise", "calcul", "how much", "combien coûtent", "combien coutent")
     )
 
     if is_return_action:
@@ -221,53 +440,385 @@ def _safe_calculate_price(query: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _finalize_refund_decision(
+    order: Dict[str, Any],
+    customer_id: str,
+    session_id: str,
+    trace_id: str,
+    actor_role: str,
+    sanitized_query: str,
+    tier: str,
+    window_days: int,
+) -> Tuple[Dict[str, Any], Dict[str, Any], str]:
+    """Create persistent refund approval record applying the $100 HITL threshold."""
+    amount = float(order["price"])
+    approval_id = f"APR-{uuid.uuid4().hex[:6].upper()}"
+    reason_text = sanitized_query[:240]
+
+    if amount <= REFUND_AUTO_THRESHOLD:
+        return_ref = f"RET-{uuid.uuid4().hex[:6].upper()}"
+        approval = database.create_refund_approval(
+            approval_id=approval_id,
+            order_id=order["order_id"],
+            customer_id=customer_id,
+            session_id=session_id,
+            trace_id=trace_id,
+            product_name=order["product_name"],
+            amount=amount,
+            reason=reason_text,
+            status="AUTO_APPROVED",
+            return_reference=return_ref,
+            decided_by="SYSTEM_AUTO",
+            decision_note=f"Amount ${amount:.2f} <= ${REFUND_AUTO_THRESHOLD:.2f} autonomous threshold",
+        )
+        audit.record_audit(
+            trace_id=trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="REFUND_AUTO_APPROVED",
+            tool_name="RefundAgent",
+            input_data={"order_id": order["order_id"], "amount": amount, "threshold": REFUND_AUTO_THRESHOLD},
+            output_data=approval,
+            decision="AUTO_APPROVED",
+        )
+        decision = {
+            "eligible": True,
+            "awaiting_reason": False,
+            "status": "AUTO_APPROVED",
+            "approval_id": approval_id,
+            "approval_status": "AUTO_APPROVED",
+            "tier": tier,
+            "return_window_days": window_days,
+            "days_elapsed": order["days_ago"],
+            "refund_amount": amount,
+            "order_id": order["order_id"],
+            "product_name": order["product_name"],
+            "return_reason": reason_text,
+            "return_reference": return_ref,
+            "prepaid_label_url": f"https://novamart.example.com/returns/label/{return_ref}.pdf",
+            "refund_eta": "5-7 business days after carrier drop-off",
+        }
+        summary = f"AUTO_APPROVED ({return_ref} | ${amount:.2f} <= ${REFUND_AUTO_THRESHOLD:.2f})"
+    else:
+        approval = database.create_refund_approval(
+            approval_id=approval_id,
+            order_id=order["order_id"],
+            customer_id=customer_id,
+            session_id=session_id,
+            trace_id=trace_id,
+            product_name=order["product_name"],
+            amount=amount,
+            reason=reason_text,
+            status="PENDING_APPROVAL",
+            return_reference=None,
+            decided_by=None,
+            decision_note=f"Amount ${amount:.2f} > ${REFUND_AUTO_THRESHOLD:.2f} requires supervisor HITL approval",
+        )
+        audit.record_audit(
+            trace_id=trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="REFUND_QUEUED_FOR_APPROVAL",
+            tool_name="RefundAgent",
+            input_data={"order_id": order["order_id"], "amount": amount, "threshold": REFUND_AUTO_THRESHOLD},
+            output_data=approval,
+            decision="PENDING_APPROVAL",
+        )
+        decision = {
+            "eligible": True,
+            "awaiting_reason": False,
+            "status": "PENDING_APPROVAL",
+            "approval_id": approval_id,
+            "approval_status": "PENDING_APPROVAL",
+            "tier": tier,
+            "return_window_days": window_days,
+            "days_elapsed": order["days_ago"],
+            "refund_amount": amount,
+            "order_id": order["order_id"],
+            "product_name": order["product_name"],
+            "return_reason": reason_text,
+            "return_reference": None,
+            "prepaid_label_url": None,
+            "refund_eta": "Pending supervisor approval (target SLA < 4h)",
+        }
+        summary = f"PENDING_APPROVAL ({approval_id} | ${amount:.2f} > ${REFUND_AUTO_THRESHOLD:.2f})"
+
+    return decision, approval, summary
+
+
+def _create_escalation(
+    customer_id: str,
+    session_id: str,
+    trace_id: str,
+    actor_role: str,
+    intent: str,
+    emotion_info: Dict[str, Any],
+    fraud_info: Dict[str, Any],
+    confidence_score: float,
+    escalation_reason: str,
+    sanitized_query: str,
+    model_label: str,
+    tracer: TraceCollector,
+    current_version: int,
+) -> Tuple[Dict[str, Any], int]:
+    """Create enriched escalation ticket with PII-masked transcript, state transition, and audit."""
+    t_esc = time.perf_counter()
+    customer = database.get_customer(customer_id)
+    tier = customer["tier"] if customer else "Standard"
+
+    if fraud_info.get("fraud_flag"):
+        priority = "CRITICAL"
+        category = "FRAUD_REVIEW"
+        sla_hours = 1
+    elif emotion_info.get("emotion") == "angry" or tier == "Premium":
+        priority = "URGENT"
+        category = "HUMAN_HANDOFF"
+        sla_hours = 4
+    else:
+        priority = "HIGH"
+        category = "HUMAN_HANDOFF"
+        sla_hours = 24
+
+    raw_history = database.get_session_messages(session_id, limit=12)
+    masked_transcript = audit.mask_pii(raw_history)
+    ticket_id = f"TKT-{uuid.uuid4().hex[:6].upper()}"
+
+    ticket = database.create_support_ticket(
+        ticket_id=ticket_id,
+        session_id=session_id,
+        customer_id=customer_id,
+        priority=priority,
+        category=category,
+        summary=audit.mask_pii(sanitized_query[:300]),
+        intent=intent,
+        emotion=emotion_info.get("emotion", "neutral"),
+        confidence_score=confidence_score,
+        fraud_flag=bool(fraud_info.get("fraud_flag")),
+        escalation_reason=escalation_reason,
+        transcript_json=json.dumps(masked_transcript, ensure_ascii=False),
+        assigned_to="fraud-ops-queue" if fraud_info.get("fraud_flag") else "supervisor-queue",
+    )
+    ticket["sla_hours"] = sla_hours
+    ticket["tier"] = tier
+
+    database.update_workflow_state_optimistic(
+        session_id, "escalation_agent", ticket, expected_version=current_version
+    )
+    v_prev = current_version
+    new_version = current_version + 1
+
+    dur_ms = (time.perf_counter() - t_esc) * 1000
+    tracer.add_span(
+        node="EscalationAgent",
+        parent="NovaMart-Orchestrator",
+        role="Enriched Human Handoff & SLA Ticketing",
+        model=model_label,
+        duration_ms=dur_ms,
+        status="OK",
+        summary=(
+            f"Ticket {ticket_id} | Priority: {priority} | Emotion: {emotion_info.get('emotion')} | "
+            f"Reason: {escalation_reason}"
+        ),
+        state_transition=f"v{v_prev} → v{new_version}",
+    )
+    audit.record_audit(
+        trace_id=trace_id,
+        session_id=session_id,
+        actor_id=customer_id,
+        actor_role=actor_role,
+        action="ESCALATION_CREATED",
+        tool_name="EscalationAgent",
+        input_data={"reason": escalation_reason, "emotion": emotion_info, "fraud": fraud_info},
+        output_data={"ticket_id": ticket_id, "priority": priority, "category": category},
+        decision=f"ESCALATED_{priority}",
+        latency_ms=dur_ms,
+    )
+    return ticket, new_version
+
+
 def run_multi_agent_pipeline(
     query: str,
-    customer_id: str = "CUST-001",
+    customer_id: str,
     session_id: Optional[str] = None,
     api_key: Optional[str] = None,
+    actor_role: str = "customer",
+    channel: str = "web",
+    on_event: EventCallback = None,
 ) -> Dict[str, Any]:
     """
-    Execute the complete end-to-end NovaMart Multi-Agent workflow with multi-turn session memory.
+    Execute the complete NovaMart Multi-Agent workflow under Zero-Trust JWT scoping.
+    `customer_id` MUST originate from the verified JWT `sub` claim.
     """
     session_id = (session_id or "").strip() or uuid.uuid4().hex[:8]
     tracer = TraceCollector(session_id=session_id, customer_id=customer_id)
     effective_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     active_mode = "GEMINI_LIVE" if effective_key else "DEMO_FALLBACK"
     model_label = f"gemini ({GEMINI_MODEL_DEFAULT})" if effective_key else "deterministic-demo"
+    gemini_calls = 0
+
+    prelim_lang = guardrail.detect_language(query)
+    _emit(
+        on_event,
+        "status",
+        {
+            "step": "guardrail",
+            "message": _status_msg(
+                prelim_lang,
+                "Vérification de sécurité et d'identité…",
+                "Running safety guardrail and JWT identity check…",
+            ),
+        },
+    )
 
     # ── STEP 0: Enterprise Safety Guardrail ─────────────────────────────────
     t_g = time.perf_counter()
     g_res = guardrail.evaluate_input(query)
+    lang = g_res["language"]
+    g_dur = (time.perf_counter() - t_g) * 1000
     tracer.add_span(
         node="BedrockGuardrail",
         parent="Client",
-        role="Safety, Prompt Injection & PII Filter",
-        model="Guardrail v1",
-        duration_ms=(time.perf_counter() - t_g) * 1000,
+        role="Bilingual Safety, Prompt Injection & PII Filter",
+        model="Guardrail v2",
+        duration_ms=g_dur,
         status="BLOCKED" if not g_res["allowed"] else "OK",
         summary=g_res["reason"],
     )
+    audit.record_audit(
+        trace_id=tracer.trace_id,
+        session_id=session_id,
+        actor_id=customer_id,
+        actor_role=actor_role,
+        action="GUARDRAIL_BLOCKED" if not g_res["allowed"] else "GUARDRAIL_PASSED",
+        tool_name="BedrockGuardrail",
+        input_data={"query": query, "channel": channel},
+        output_data={"allowed": g_res["allowed"], "category": g_res["category"]},
+        decision=g_res["action"],
+        latency_ms=g_dur,
+    )
 
     if not g_res["allowed"]:
+        trace_out = tracer.finalize()
+        database.record_conversation_metric(
+            trace_id=tracer.trace_id,
+            session_id=session_id,
+            customer_id=customer_id,
+            language=lang,
+            intent="guardrail_blocked",
+            emotion="neutral",
+            fraud_flag=False,
+            confidence_score=1.0,
+            autonomous_resolved=False,
+            escalated=False,
+            guardrail_intervened=True,
+            tool_error=False,
+            grounding_passed=True,
+            total_latency_ms=trace_out["total_duration_ms"],
+            agent_latencies={s["node"]: s["duration_ms"] for s in tracer.spans},
+            estimated_cost_usd=0.00001,
+        )
         return {
             "session_id": session_id,
             "customer_id": customer_id,
             "mode": active_mode,
+            "language": lang,
+            "intent": "guardrail_blocked",
+            "emotion": {"emotion": "neutral", "score": 0.1, "triggers": []},
+            "fraud_flag": False,
+            "confidence": compute_confidence(1.0, 1.0, 1.0, 1.0),
+            "grounding": {"grounded": True, "score": 1.0},
+            "security_event": g_res["category"],
             "guardrail": g_res,
             "response": g_res["safe_response"],
             "workflow_state": {"session_id": session_id, "blocked": True, "version": 0},
-            "trace": tracer.finalize(),
+            "trace": trace_out,
         }
 
     sanitized_query = g_res["sanitized_text"]
 
-    # Load existing multi-turn session state & history (AgentCore Memory parity)
+    # ── STEP 0b: Zero-Trust Cross-Customer Isolation Enforcement ─────────────
+    t_authz = time.perf_counter()
+    offending_target = _detect_cross_customer_violation(sanitized_query, customer_id)
+    if offending_target:
+        authz_dur = (time.perf_counter() - t_authz) * 1000
+        tracer.add_span(
+            node="IdentityAuthZ",
+            parent="BedrockGuardrail",
+            role="Zero-Trust Tenant & Order Ownership Check",
+            model="JWT Sub Guard",
+            duration_ms=authz_dur,
+            status="BLOCKED",
+            summary=f"Denied cross-customer access to {offending_target} for {customer_id}",
+        )
+        audit.record_audit(
+            trace_id=tracer.trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="CROSS_CUSTOMER_ACCESS_DENIED",
+            tool_name="IdentityAuthZ",
+            input_data={"requested_target": offending_target, "jwt_sub": customer_id, "query": sanitized_query},
+            output_data={"authorized": False},
+            decision="DENIED",
+            latency_ms=authz_dur,
+        )
+        denial_msg = (
+            f"🔒 **Accès refusé (Isolation inter-clients)**\n\n"
+            f"Vous êtes authentifié en tant que `{customer_id}`. Par mesure de sécurité, "
+            f"vous ne pouvez consulter ni modifier les commandes ou données associées à `{offending_target}`."
+            if lang == "fr"
+            else
+            f"🔒 **Access Denied (Cross-Customer Isolation)**\n\n"
+            f"You are authenticated as `{customer_id}`. For security reasons, you cannot view or act upon "
+            f"orders or account details belonging to another customer (`{offending_target}`)."
+        )
+        trace_out = tracer.finalize()
+        database.record_conversation_metric(
+            trace_id=tracer.trace_id,
+            session_id=session_id,
+            customer_id=customer_id,
+            language=lang,
+            intent="cross_customer_blocked",
+            emotion="neutral",
+            fraud_flag=False,
+            confidence_score=1.0,
+            autonomous_resolved=False,
+            escalated=False,
+            guardrail_intervened=True,
+            tool_error=False,
+            grounding_passed=True,
+            total_latency_ms=trace_out["total_duration_ms"],
+            agent_latencies={s["node"]: s["duration_ms"] for s in tracer.spans},
+            estimated_cost_usd=0.00001,
+        )
+        return {
+            "session_id": session_id,
+            "customer_id": customer_id,
+            "mode": active_mode,
+            "language": lang,
+            "intent": "cross_customer_blocked",
+            "emotion": {"emotion": "neutral", "score": 0.1, "triggers": []},
+            "fraud_flag": False,
+            "confidence": compute_confidence(1.0, 1.0, 1.0, 1.0),
+            "grounding": {"grounded": True, "score": 1.0},
+            "security_event": "CROSS_CUSTOMER_ACCESS_DENIED",
+            "guardrail": g_res,
+            "response": denial_msg,
+            "workflow_state": {"session_id": session_id, "blocked": True, "version": 0},
+            "trace": trace_out,
+        }
+
+    # Load short-term session + long-term customer memory (AgentCore Memory parity)
     existing_state = database.read_workflow_state(session_id)
-    history = database.get_session_messages(session_id, limit=6)
+    history = database.get_session_messages(session_id, limit=8)
+    long_memories = database.get_customer_memories(customer_id)
+    for m_key, m_val in _extract_memory_preferences(sanitized_query, lang):
+        database.upsert_customer_memory(customer_id, m_key, m_val, source_session_id=session_id)
     database.append_session_message(session_id, "user", sanitized_query)
 
-    # ── STEP 1: Orchestrator Agent (Multi-turn Intent & Routing Plan) ───────
+    # ── STEP 1: Orchestrator Agent (Routing + Emotion + Fraud) ──────────────
     t_orch = time.perf_counter()
     if existing_state and existing_state.get("customer_id") == customer_id:
         current_version = existing_state.get("version", 0)
@@ -277,16 +828,19 @@ def run_multi_agent_pipeline(
         current_version = 0
         state_transition_label = "v0 (init)"
 
+    emotion_info = detect_emotion(sanitized_query)
+    fraud_info = detect_fraud(sanitized_query)
+
     orch_plan = None
     if effective_key:
-        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history)
+        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:200]}" for m in history)
         pending_note = ""
         if existing_state.get("refund_agent", {}).get("awaiting_reason"):
             pending_note = (
-                f"\nIMPORTANT: The previous turn confirmed return eligibility for order "
-                f"{existing_state['refund_agent'].get('order_id')} and asked the customer for their return reason. "
-                f"If the customer is now giving a reason (even 'changed mind' / 'don't want it anymore'), "
-                f"route with intent 'return_reason_confirmation' to ['RefundAgent', 'CommunicationAgent']."
+                f"\nIMPORTANT: Previous turn confirmed return eligibility for order "
+                f"{existing_state['refund_agent'].get('order_id')} and asked for a return reason. "
+                f"If the customer gives any reason (even 'changed mind'), route with "
+                f"intent 'return_reason_confirmation' to ['RefundAgent', 'CommunicationAgent']."
             )
 
         orch_raw = _call_gemini(
@@ -296,11 +850,11 @@ def run_multi_agent_pipeline(
                 '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "EscalationAgent"?, "Calculator"?, "CommunicationAgent"], '
                 '"order_id": "ORD-XXXXX" or null}\n'
                 "Rules:\n"
-                "1. Greetings, gratitude, compliments, small talk ('hello', 'thanks', 'I love you') -> intent 'small_talk_greeting', route ['CommunicationAgent'] ONLY (do NOT query KBs).\n"
-                "2. Unrelated/off-topic messages -> intent 'out_of_scope', route ['CommunicationAgent'] ONLY.\n"
-                "3. Requests for a human agent, damaged/lost items, or angry complaints -> intent 'human_escalation', route ['EscalationAgent', 'CommunicationAgent'] (include 'InventoryAgent' first if order_id present).\n"
-                "4. New return/refund requests -> InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
-                "5. Follow-up providing a return reason -> intent 'return_reason_confirmation', route ['RefundAgent', 'CommunicationAgent'].\n"
+                "1. Greetings, gratitude, small talk ('hello', 'bonjour', 'merci', 'I love you') -> intent 'small_talk_greeting', route ['CommunicationAgent'] ONLY.\n"
+                "2. Unrelated off-topic messages -> intent 'out_of_scope', route ['CommunicationAgent'] ONLY.\n"
+                "3. Requests for human agent, damaged/lost items, anger, fraud -> 'human_escalation', include 'EscalationAgent'.\n"
+                "4. Return/refund requests -> InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
+                "5. Follow-up providing return reason -> intent 'return_reason_confirmation', ['RefundAgent', 'CommunicationAgent'].\n"
                 "6. Order lookups -> InventoryAgent -> CommunicationAgent.\n"
                 "7. Policy/warranty/shipping/tier questions -> PolicyAgent -> CommunicationAgent.\n"
                 "8. Price/discount calculations -> Calculator -> CommunicationAgent.\n"
@@ -308,13 +862,14 @@ def run_multi_agent_pipeline(
             ),
             user_prompt=(
                 f"Recent conversation:\n{history_text or '(none)'}\n\n"
-                f"Current message [Customer: {customer_id}]: {sanitized_query}"
+                f"Customer message [JWT sub={customer_id}, lang={lang}]: {sanitized_query}"
             ),
             temperature=0.0,
             api_key=effective_key,
             json_mode=True,
         )
         if orch_raw:
+            gemini_calls += 1
             try:
                 parsed = json.loads(orch_raw)
                 if isinstance(parsed.get("route"), list) and parsed["route"]:
@@ -325,31 +880,89 @@ def run_multi_agent_pipeline(
     if not orch_plan:
         orch_plan = _heuristic_route(sanitized_query, existing_state)
 
-    route_steps: List[str] = orch_plan["route"]
+    route_steps: List[str] = list(orch_plan["route"])
     order_id = orch_plan.get("order_id")
     intent = orch_plan.get("intent", "general_support")
 
+    # Enforce safety/policy routing invariants
+    if not order_id:
+        m_ord = re.search(r"ORD-\d+", sanitized_query, re.IGNORECASE)
+        if m_ord:
+            order_id = m_ord.group(0).upper()
+    if fraud_info["fraud_flag"]:
+        intent = "fraud_escalation"
+        if "EscalationAgent" not in route_steps:
+            route_steps = (["InventoryAgent"] if order_id else []) + ["EscalationAgent", "CommunicationAgent"]
+    elif emotion_info["emotion"] == "angry" and "EscalationAgent" not in route_steps:
+        intent = "human_escalation"
+        route_steps = (["InventoryAgent"] if order_id else []) + ["EscalationAgent", "CommunicationAgent"]
+    if "CommunicationAgent" not in route_steps:
+        route_steps.append("CommunicationAgent")
+
+    orch_dur = (time.perf_counter() - t_orch) * 1000
     tracer.add_span(
         node="NovaMart-Orchestrator",
         parent="BedrockGuardrail",
-        role="Intent Classification & Multi-Agent Routing",
+        role="Intent, Emotion, Fraud & Bilingual Routing",
         model=model_label,
-        duration_ms=(time.perf_counter() - t_orch) * 1000,
+        duration_ms=orch_dur,
         status="OK",
-        summary=f"Intent: {intent} -> {' → '.join(route_steps)}",
+        summary=f"[{lang.upper()}] Intent: {intent} | Emotion: {emotion_info['emotion']} -> {' → '.join(route_steps)}",
         state_transition=state_transition_label,
     )
+    audit.record_audit(
+        trace_id=tracer.trace_id,
+        session_id=session_id,
+        actor_id=customer_id,
+        actor_role=actor_role,
+        action="ORCHESTRATOR_ROUTED",
+        tool_name="NovaMart-Orchestrator",
+        input_data={"query": sanitized_query, "lang": lang},
+        output_data={"intent": intent, "route": route_steps, "emotion": emotion_info["emotion"], "fraud": fraud_info["fraud_flag"]},
+        decision="ROUTED",
+        latency_ms=orch_dur,
+    )
 
-    # ── STEP 2: InventoryAgent (if routed) ──────────────────────────────────
+    s_tools = 1.0
+    s_retrieval = 0.90
+    s_intent = 0.95 if intent != "out_of_scope" else 0.78
+    tool_error = False
+    refund_approval_record: Optional[Dict[str, Any]] = None
+    escalation_ticket_record: Optional[Dict[str, Any]] = None
+    rag_res: Optional[Dict[str, Any]] = None
+    escalation_reason = ""
+
+    # ── STEP 2: InventoryAgent ──────────────────────────────────────────────
     if "InventoryAgent" in route_steps:
+        _emit(
+            on_event,
+            "status",
+            {
+                "step": "inventory",
+                "message": _status_msg(
+                    lang,
+                    "Je vérifie votre commande dans notre système…",
+                    "Checking your order and account details…",
+                ),
+            },
+        )
         t_inv = time.perf_counter()
         customer = database.get_customer(customer_id)
         orders = database.list_customer_orders(customer_id)
-        target_order = database.get_order(order_id) if order_id else (orders[0] if orders else None)
+        if order_id:
+            chk = database.get_order_for_customer(order_id, customer_id)
+            target_order = chk["order"]
+            if not chk["found"]:
+                s_tools = 0.25
+                tool_error = True
+                escalation_reason = f"ORDER_NOT_FOUND:{order_id}"
+        else:
+            target_order = orders[0] if orders else None
 
         inv_payload = {
             "customer": customer,
             "target_order": target_order,
+            "requested_order_id": order_id,
             "total_orders_found": len(orders),
             "all_orders": orders[:5],
         }
@@ -358,75 +971,120 @@ def run_multi_agent_pipeline(
         )
         v_prev = current_version
         current_version += 1
+        inv_dur = (time.perf_counter() - t_inv) * 1000
 
         order_summary = (
             f"{target_order['order_id']} ({target_order['product_name']}, {target_order['status']}, "
-            f"{target_order['days_ago']}d ago) | Tier: {customer['tier'] if customer else 'Unknown'}"
+            f"${target_order['price']:.2f}, {target_order['days_ago']}d ago) | Tier: {customer['tier'] if customer else 'Unknown'}"
             if target_order
-            else f"{len(orders)} orders retrieved for {customer_id}"
+            else (f"Order {order_id} not found for {customer_id}" if order_id else f"{len(orders)} orders retrieved for {customer_id}")
         )
         tracer.add_span(
             node="InventoryAgent",
             parent="NovaMart-Orchestrator",
-            role="Order & Customer Tier Lookup (SQLite/DynamoDB)",
+            role="Owner-Scoped Order & Tier Lookup",
             model=model_label,
-            duration_ms=(time.perf_counter() - t_inv) * 1000,
-            status="OK",
+            duration_ms=inv_dur,
+            status="WARN" if tool_error else "OK",
             summary=order_summary,
             state_transition=f"v{v_prev} → v{current_version}",
         )
+        audit.record_audit(
+            trace_id=tracer.trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="TOOL_INVOCATION",
+            tool_name="InventoryAgent",
+            input_data={"customer_id": customer_id, "order_id": order_id},
+            output_data={"found": bool(target_order), "total_orders": len(orders)},
+            decision="FOUND" if target_order or not order_id else "NOT_FOUND",
+            latency_ms=inv_dur,
+        )
 
-    # ── STEP 3: RefundAgent (if routed) ─────────────────────────────────────
+    # ── STEP 3: RefundAgent (Eligibility + Reason + $100 HITL Threshold) ───
     if "RefundAgent" in route_steps:
+        _emit(
+            on_event,
+            "status",
+            {
+                "step": "refund",
+                "message": _status_msg(
+                    lang,
+                    "J'analyse l'éligibilité au remboursement et le seuil de validation…",
+                    "Evaluating return eligibility and refund approval threshold…",
+                ),
+            },
+        )
         t_ref = time.perf_counter()
         state_snapshot = database.read_workflow_state(session_id) or {}
         inv_ctx = state_snapshot.get("inventory_agent", {})
         prev_refund = state_snapshot.get("refund_agent", {})
         customer = inv_ctx.get("customer") or database.get_customer(customer_id)
-        order = inv_ctx.get("target_order") or (
-            database.get_order(prev_refund["order_id"]) if prev_refund.get("order_id") else None
-        )
+        order = inv_ctx.get("target_order")
+        if not order and prev_refund.get("order_id"):
+            chk = database.get_order_for_customer(prev_refund["order_id"], customer_id)
+            order = chk["order"]
 
         tier = customer["tier"] if customer else "Standard"
         window_days = 60 if tier == "Premium" else 30
 
-        # Multi-turn Step B: Customer just supplied their return reason (including "changed mind")
-        if intent == "return_reason_confirmation" and prev_refund.get("eligible") and order:
-            return_ref = f"RET-{uuid.uuid4().hex[:6].upper()}"
-            decision = {
-                **prev_refund,
-                "status": "RETURN_PROCESSED",
-                "awaiting_reason": False,
-                "return_reason": sanitized_query,
-                "return_reference": return_ref,
-                "prepaid_label_url": f"https://novamart.example.com/returns/label/{return_ref}.pdf",
-                "refund_eta": "5-7 business days after carrier drop-off",
-            }
-            ref_summary = f"PROCESSED ({return_ref}) — Reason recorded: changed mind / customer request"
-        elif not order:
+        if not order:
             decision = {
                 "eligible": False,
                 "awaiting_reason": False,
-                "reason": "No matching order found for this customer.",
+                "status": "INELIGIBLE",
+                "reason": "No matching order found for your authenticated account.",
                 "tier": tier,
                 "return_window_days": window_days,
+                "order_id": order_id or prev_refund.get("order_id"),
             }
             ref_summary = "INELIGIBLE (order not found)"
         elif order["status"] == "cancelled":
             decision = {
                 "eligible": False,
                 "awaiting_reason": False,
+                "status": "INELIGIBLE",
                 "reason": f"Order {order['order_id']} is already cancelled.",
                 "tier": tier,
                 "return_window_days": window_days,
                 "order_id": order["order_id"],
+                "product_name": order["product_name"],
             }
             ref_summary = "INELIGIBLE (order cancelled)"
-        elif order["days_ago"] <= window_days:
+        elif order["days_ago"] > window_days:
+            decision = {
+                "eligible": False,
+                "awaiting_reason": False,
+                "status": "INELIGIBLE",
+                "reason": (
+                    f"Order {order['order_id']} was placed {order['days_ago']} days ago, "
+                    f"exceeding the {window_days}-day {tier} return window."
+                ),
+                "tier": tier,
+                "return_window_days": window_days,
+                "days_elapsed": order["days_ago"],
+                "order_id": order["order_id"],
+                "product_name": order["product_name"],
+            }
+            ref_summary = f"INELIGIBLE ({order['days_ago']}d > {window_days}d window)"
+        elif intent == "return_reason_confirmation" or has_return_reason(sanitized_query):
+            decision, refund_approval_record, ref_summary = _finalize_refund_decision(
+                order=order,
+                customer_id=customer_id,
+                session_id=session_id,
+                trace_id=tracer.trace_id,
+                actor_role=actor_role,
+                sanitized_query=sanitized_query,
+                tier=tier,
+                window_days=window_days,
+            )
+        else:
             decision = {
                 "eligible": True,
                 "awaiting_reason": True,
                 "status": "ELIGIBLE_AWAITING_REASON",
+                "requires_human_approval": float(order["price"]) > REFUND_AUTO_THRESHOLD,
                 "reason": (
                     f"Eligible! Order {order['order_id']} ({order['product_name']}) was placed "
                     f"{order['days_ago']} days ago, within the {window_days}-day {tier} return window."
@@ -438,83 +1096,108 @@ def run_multi_agent_pipeline(
                 "order_id": order["order_id"],
                 "product_name": order["product_name"],
             }
-            ref_summary = f"ELIGIBLE ({tier}, {window_days}d window) — awaiting return reason"
-        else:
-            decision = {
-                "eligible": False,
-                "awaiting_reason": False,
-                "reason": (
-                    f"Not eligible: Order {order['order_id']} was placed {order['days_ago']} days ago, "
-                    f"exceeding the {window_days}-day {tier} return window."
-                ),
-                "tier": tier,
-                "return_window_days": window_days,
-                "days_elapsed": order["days_ago"],
-                "order_id": order["order_id"],
-            }
-            ref_summary = f"INELIGIBLE ({order['days_ago']}d > {window_days}d window)"
+            ref_summary = (
+                f"ELIGIBLE ({tier}, {window_days}d window, ${order['price']:.2f}) — awaiting reason"
+            )
 
         database.update_workflow_state_optimistic(
             session_id, "refund_agent", decision, expected_version=current_version
         )
         v_prev = current_version
         current_version += 1
-
+        ref_dur = (time.perf_counter() - t_ref) * 1000
         tracer.add_span(
             node="RefundAgent",
             parent="NovaMart-Orchestrator",
-            role="Return Eligibility & Processing",
+            role=f"Return Eligibility & HITL Threshold (${REFUND_AUTO_THRESHOLD:.0f})",
             model=model_label,
-            duration_ms=(time.perf_counter() - t_ref) * 1000,
+            duration_ms=ref_dur,
             status="OK",
             summary=ref_summary,
             state_transition=f"v{v_prev} → v{current_version}",
         )
 
-    # ── STEP 4: PolicyAgent (Parallel Multi-Agent RAG across 3 KBs) ─────────
+    # ── STEP 4: PolicyAgent (Bilingual Parallel RAG across 3 KBs) ───────────
     if "PolicyAgent" in route_steps:
+        _emit(
+            on_event,
+            "status",
+            {
+                "step": "policy_rag",
+                "message": _status_msg(
+                    lang,
+                    "Consultation des 3 bases de politiques en parallèle (Retours, Livraison, Garantie)…",
+                    "Querying Returns, Shipping & Warranty Knowledge Bases in parallel…",
+                ),
+            },
+        )
         t_pol = time.perf_counter()
-        rag_res = rag_engine.search_all_policies_parallel(sanitized_query)
+        rag_res = rag_engine.search_all_policies_parallel(sanitized_query, language=lang)
+        s_retrieval = float(rag_res["retrieval_score"])
 
+        retrieved_passages: List[Dict[str, Any]] = []
+        seen_texts = set()
         for domain in ("returns", "shipping", "warranty"):
             kb_info = rag_res["domains"][domain]
+            for p in kb_info["passages"]:
+                if p["score"] > 0 and p["text"] not in seen_texts:
+                    seen_texts.add(p["text"])
+                    retrieved_passages.append({"domain": domain, **p})
             tracer.add_span(
                 node=f"KnowledgeBase:{domain}",
                 parent="PolicyAgent",
-                role=f"S3 Vectors Index ({kb_info['index_name']})",
-                model="Titan Embed v2 / Local Adapter",
+                role=f"S3 Vectors Index ({kb_info['index_name']} | {lang.upper()})",
+                model="Titan Embed v2 / Bilingual Adapter",
                 duration_ms=kb_info["elapsed_ms"],
                 status="OK",
-                summary=f"KB {kb_info['kb_id']} — {len(kb_info['passages'])} passage(s) retrieved",
+                summary=f"KB {kb_info['kb_id']} — best={kb_info['best_score']} ({len(kb_info['passages'])} passages)",
             )
 
+        retrieved_passages.sort(key=lambda x: x["score"], reverse=True)
         database.update_workflow_state_optimistic(
             session_id,
             "policy_agent",
             {
+                "language": lang,
                 "parallel_elapsed_ms": rag_res["total_elapsed_ms"],
+                "retrieval_score": rag_res["retrieval_score"],
+                "citations": rag_res["citations"],
+                "passages": retrieved_passages[:6],
                 "context": rag_res["combined_context"],
             },
             expected_version=current_version,
         )
         v_prev = current_version
         current_version += 1
-
+        pol_dur = (time.perf_counter() - t_pol) * 1000
         tracer.add_span(
             node="PolicyAgent",
             parent="NovaMart-Orchestrator",
             role="Parallel Multi-Agent RAG Coordinator (3 threads)",
             model=model_label,
-            duration_ms=(time.perf_counter() - t_pol) * 1000,
+            duration_ms=pol_dur,
             status="OK",
-            summary=f"Queried 3 KBs in parallel ({rag_res['total_elapsed_ms']} ms)",
+            summary=f"3 KBs queried in parallel ({rag_res['total_elapsed_ms']} ms) | retrieval={s_retrieval:.2f}",
             state_transition=f"v{v_prev} → v{current_version}",
         )
+        audit.record_audit(
+            trace_id=tracer.trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="RAG_PARALLEL_SEARCH",
+            tool_name="PolicyAgent",
+            input_data={"query": sanitized_query, "lang": lang},
+            output_data={"retrieval_score": s_retrieval, "citations": rag_res["citations"]},
+            decision="RETRIEVED" if s_retrieval >= 0.45 else "LOW_RELEVANCE",
+            latency_ms=pol_dur,
+        )
 
-    # ── STEP 4b: Direct Calculation (if routed) ─────────────────────────────
+    # ── STEP 4b: Calculator Tool ────────────────────────────────────────────
     if "Calculator" in route_steps:
         t_calc = time.perf_counter()
         calc = _safe_calculate_price(sanitized_query)
+        calc_dur = (time.perf_counter() - t_calc) * 1000
         if calc:
             database.update_workflow_state_optimistic(
                 session_id, "calculator", calc, expected_version=current_version
@@ -526,73 +1209,178 @@ def run_multi_agent_pipeline(
                 parent="NovaMart-Orchestrator",
                 role="Deterministic Price & Discount Tool",
                 model="Python Tool",
-                duration_ms=(time.perf_counter() - t_calc) * 1000,
+                duration_ms=calc_dur,
                 status="OK",
                 summary=f"Subtotal ${calc['subtotal']:.2f} - {calc['discount_percent']}% = ${calc['final_total']:.2f}",
                 state_transition=f"v{v_prev} → v{current_version}",
             )
+            audit.record_audit(
+                trace_id=tracer.trace_id,
+                session_id=session_id,
+                actor_id=customer_id,
+                actor_role=actor_role,
+                action="TOOL_INVOCATION",
+                tool_name="CalculatorTool",
+                input_data={"query": sanitized_query},
+                output_data=calc,
+                decision="COMPUTED",
+                latency_ms=calc_dur,
+            )
 
-    # ── STEP 4c: EscalationAgent (Human Handoff & Priority Ticket) ──────────
+    # ── STEP 4c: Pre-synthesis Escalation (Anger / Fraud / Human Handoff) ───
+    pre_confidence = compute_confidence(s_retrieval, s_tools, 1.0, s_intent)["score"]
     if "EscalationAgent" in route_steps:
-        t_esc = time.perf_counter()
-        customer = database.get_customer(customer_id)
-        tier = customer["tier"] if customer else "Standard"
-        priority = "URGENT" if tier == "Premium" else "HIGH"
-        sla_hours = 4 if tier == "Premium" else 24
-        ticket_id = f"TKT-{uuid.uuid4().hex[:6].upper()}"
-        ticket = database.create_support_ticket(
-            ticket_id=ticket_id,
-            session_id=session_id,
+        _emit(
+            on_event,
+            "status",
+            {
+                "step": "escalation",
+                "message": _status_msg(
+                    lang,
+                    "Création d'un ticket prioritaire et transfert vers un spécialiste…",
+                    "Creating a priority ticket for human specialist handoff…",
+                ),
+            },
+        )
+        if fraud_info["fraud_flag"]:
+            escalation_reason = f"FRAUD_SIGNAL ({', '.join(fraud_info['triggers'])})"
+        elif emotion_info["emotion"] == "angry":
+            escalation_reason = f"CUSTOMER_ANGER ({', '.join(emotion_info['triggers'])})"
+        else:
+            escalation_reason = "EXPLICIT_HUMAN_REQUEST_OR_ISSUE"
+
+        escalation_ticket_record, current_version = _create_escalation(
             customer_id=customer_id,
-            priority=priority,
-            category="HUMAN_HANDOFF",
-            summary=sanitized_query[:300],
-        )
-        ticket["sla_hours"] = sla_hours
-        ticket["tier"] = tier
-        database.update_workflow_state_optimistic(
-            session_id, "escalation_agent", ticket, expected_version=current_version
-        )
-        v_prev = current_version
-        current_version += 1
-        tracer.add_span(
-            node="EscalationAgent",
-            parent="NovaMart-Orchestrator",
-            role="Human Handoff & SLA Ticketing",
-            model=model_label,
-            duration_ms=(time.perf_counter() - t_esc) * 1000,
-            status="OK",
-            summary=f"Created ticket {ticket_id} (Priority: {priority}, SLA: {sla_hours}h)",
-            state_transition=f"v{v_prev} → v{current_version}",
+            session_id=session_id,
+            trace_id=tracer.trace_id,
+            actor_role=actor_role,
+            intent=intent,
+            emotion_info=emotion_info,
+            fraud_info=fraud_info,
+            confidence_score=pre_confidence,
+            escalation_reason=escalation_reason,
+            sanitized_query=sanitized_query,
+            model_label=model_label,
+            tracer=tracer,
+            current_version=current_version,
         )
 
-    # ── STEP 5: CommunicationAgent (Final Customer-Facing Synthesis) ────────
+    # ── STEP 5: CommunicationAgent + Grounding Check + Final Confidence ──────
+    _emit(
+        on_event,
+        "status",
+        {
+            "step": "synthesis",
+            "message": _status_msg(
+                lang,
+                "Vérification des sources et rédaction de la réponse…",
+                "Verifying source grounding and composing response…",
+            ),
+        },
+    )
     t_comm = time.perf_counter()
     full_state = database.read_workflow_state(session_id) or {}
     final_response = None
 
     if effective_key:
-        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history)
+        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:200]}" for m in history)
+        mem_hint = ", ".join(f"{m['memory_key']}={m['memory_value']}" for m in long_memories) or "none"
+        citations_hint = ", ".join((rag_res or {}).get("citations") or []) or "none"
+        target_lang_name = "French (Français)" if lang == "fr" else "English"
         final_response = _call_gemini(
             system_prompt=(
-                "You are NovaMart's Communication Agent. Compose a warm, clear, accurate, "
-                "and concise customer support response based ONLY on the verified workflow state below. "
-                "Respond in the same language as the customer's question (English or French). "
-                "Note: NovaMart allows no-questions-asked returns ('changed mind') within the return window "
-                "as long as electronics are in original packaging with accessories. "
-                "Never expose internal database names, agent names, raw HTML tags, or raw JSON."
+                f"You are NovaMart's Communication Agent. Write a clear, warm, concise response STRICTLY in {target_lang_name} "
+                f"using ONLY facts from the Verified Workflow State below. Never invent numbers, days, or dollar amounts.\n"
+                f"If PolicyAgent retrieved sources ({citations_hint}), cite the exact source path(s) explicitly.\n"
+                f"If a refund is PENDING_APPROVAL (> ${REFUND_AUTO_THRESHOLD:.0f}), state clearly that a supervisor will review it before issuing the label.\n"
+                f"If a refund is AUTO_APPROVED (<= ${REFUND_AUTO_THRESHOLD:.0f}), include the return reference and prepaid label URL.\n"
+                "Never expose internal database names, raw HTML tags, or raw JSON."
             ),
             user_prompt=(
-                f"Conversation history:\n{history_text or '(none)'}\n\n"
-                f"Latest Customer Message: {sanitized_query}\n\n"
+                f"Customer long-term memory: {mem_hint}\n"
+                f"Recent history:\n{history_text or '(none)'}\n\n"
+                f"Customer message: {sanitized_query}\n\n"
                 f"Verified Workflow State:\n{json.dumps(full_state, indent=2)}"
             ),
-            temperature=0.3,
+            temperature=0.2,
             api_key=effective_key,
         )
+        if final_response:
+            gemini_calls += 1
 
     if not final_response:
-        final_response = _fallback_synthesize(intent, full_state)
+        final_response = _fallback_synthesize(intent, lang, full_state, sanitized_query)
+
+    # Contextual Grounding Check
+    grounding_info = check_grounding(final_response, rag_res)
+    s_grounding = float(grounding_info["score"])
+    if "PolicyAgent" in route_steps and rag_res and grounding_info["grounded"] and not grounding_info.get("has_citations") and rag_res.get("citations"):
+        final_response += f"\n\n*(Sources: {', '.join(f'`{c}`' for c in rag_res['citations'][:3])})*"
+        grounding_info = check_grounding(final_response, rag_res)
+        s_grounding = float(grounding_info["score"])
+
+    confidence_info = compute_confidence(s_retrieval, s_tools, s_grounding, s_intent)
+    escalated_automatically = False
+
+    # Block ungrounded hallucinations or low confidence (< 0.65) on actionable/policy queries
+    needs_dynamic_escalation = (
+        not grounding_info["grounded"]
+        or (confidence_info["below_threshold"] and intent not in ("small_talk_greeting", "out_of_scope"))
+    )
+    if needs_dynamic_escalation and not escalation_ticket_record:
+        escalated_automatically = True
+        escalation_reason = (
+            f"GROUNDING_FAILURE ({grounding_info.get('reason', 'UNGROUNDED')})"
+            if not grounding_info["grounded"]
+            else f"LOW_CONFIDENCE ({confidence_info['score']} < {CONFIDENCE_THRESHOLD})"
+        )
+        audit.record_audit(
+            trace_id=tracer.trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="HALLUCINATION_BLOCKED" if not grounding_info["grounded"] else "LOW_CONFIDENCE_TRIGGER",
+            tool_name="CommunicationAgent",
+            input_data={"grounding": grounding_info, "confidence": confidence_info},
+            output_data={"escalation_reason": escalation_reason},
+            decision="ESCALATE",
+        )
+        escalation_ticket_record, current_version = _create_escalation(
+            customer_id=customer_id,
+            session_id=session_id,
+            trace_id=tracer.trace_id,
+            actor_role=actor_role,
+            intent=intent,
+            emotion_info=emotion_info,
+            fraud_info=fraud_info,
+            confidence_score=confidence_info["score"],
+            escalation_reason=escalation_reason,
+            sanitized_query=sanitized_query,
+            model_label=model_label,
+            tracer=tracer,
+            current_version=current_version,
+        )
+        if not grounding_info["grounded"]:
+            final_response = (
+                f"Je ne dispose pas d'une source politique vérifiée suffisante pour répondre avec certitude sans risque d'erreur. "
+                f"Votre demande a été transmise à un conseiller humain (Ticket `{escalation_ticket_record['ticket_id']}`, "
+                f"confiance calculée : {confidence_info['score']:.0%})."
+                if lang == "fr"
+                else
+                f"I do not have sufficiently verified policy passages to answer this accurately without guessing. "
+                f"I have escalated your request to a human specialist (Ticket `{escalation_ticket_record['ticket_id']}`, "
+                f"calculated confidence: {confidence_info['score']:.0%})."
+            )
+        else:
+            addendum = (
+                f"\n\n📌 Par mesure de précision (score de confiance : {confidence_info['score']:.0%}), "
+                f"un ticket d'assistance `{escalation_ticket_record['ticket_id']}` a été ouvert pour vérification par un conseiller."
+                if lang == "fr"
+                else
+                f"\n\n📌 To ensure accuracy (calculated confidence: {confidence_info['score']:.0%}), "
+                f"I also opened support ticket `{escalation_ticket_record['ticket_id']}` for specialist review."
+            )
+            final_response = final_response + addendum
 
     final_response = guardrail.sanitize_output(final_response)
 
@@ -602,111 +1390,251 @@ def run_multi_agent_pipeline(
     database.append_session_message(session_id, "assistant", final_response)
     v_prev = current_version
     current_version += 1
+    comm_dur = (time.perf_counter() - t_comm) * 1000
 
     tracer.add_span(
         node="CommunicationAgent",
         parent="NovaMart-Orchestrator",
-        role="Customer-Facing Response Synthesis",
+        role="Grounded Bilingual Synthesis & Verification",
         model=model_label,
-        duration_ms=(time.perf_counter() - t_comm) * 1000,
-        status="OK",
-        summary="Composed final grounded response",
+        duration_ms=comm_dur,
+        status="WARN" if escalated_automatically else "OK",
+        summary=(
+            f"Lang: {lang.upper()} | Grounding: {'PASS' if grounding_info['grounded'] else 'ESCALATED'} | "
+            f"Confidence: {confidence_info['score']:.2f}"
+        ),
         state_transition=f"v{v_prev} → v{current_version}",
+    )
+
+    trace_out = tracer.finalize()
+    is_escalated = escalation_ticket_record is not None
+    is_autonomous = not is_escalated
+
+    est_cost = round(0.00001 + gemini_calls * _AVG_GEMINI_CALL_COST_USD, 6)
+    database.record_conversation_metric(
+        trace_id=tracer.trace_id,
+        session_id=session_id,
+        customer_id=customer_id,
+        language=lang,
+        intent=intent,
+        emotion=emotion_info["emotion"],
+        fraud_flag=fraud_info["fraud_flag"],
+        confidence_score=confidence_info["score"],
+        autonomous_resolved=is_autonomous,
+        escalated=is_escalated,
+        guardrail_intervened=False,
+        tool_error=tool_error,
+        grounding_passed=bool(grounding_info["grounded"]),
+        total_latency_ms=trace_out["total_duration_ms"],
+        agent_latencies={s["node"]: s["duration_ms"] for s in tracer.spans},
+        estimated_cost_usd=est_cost,
     )
 
     return {
         "session_id": session_id,
         "customer_id": customer_id,
         "mode": active_mode,
+        "language": lang,
+        "intent": intent,
+        "emotion": emotion_info,
+        "fraud_flag": fraud_info["fraud_flag"],
+        "confidence": confidence_info,
+        "grounding": grounding_info,
+        "security_event": None,
         "guardrail": g_res,
+        "refund_approval": refund_approval_record,
+        "escalation_ticket": escalation_ticket_record,
         "response": final_response,
         "workflow_state": database.read_workflow_state(session_id),
-        "trace": tracer.finalize(),
+        "trace": trace_out,
     }
 
 
-def _fallback_synthesize(intent: str, state: Dict[str, Any]) -> str:
-    """Grounded deterministic response when running without a Gemini API key."""
+def _fallback_synthesize(
+    intent: str,
+    lang: str,
+    state: Dict[str, Any],
+    query: str = "",
+) -> str:
+    """Grounded bilingual (FR/EN) deterministic response synthesis."""
+    is_fr = lang == "fr"
+
     if intent == "small_talk_greeting":
+        if is_fr:
+            return (
+                "Merci beaucoup, c'est avec plaisir ! 😊\n\n"
+                "Je suis l'assistant support IA NovaMart. N'hésitez pas si vous avez une question sur "
+                "le **suivi d'une commande**, un **retour ou remboursement**, nos **politiques de livraison et garantie**, "
+                "ou si vous souhaitez parler à un **conseiller humain**."
+            )
         return (
-            "That's very kind of you — glad to be helpful! 😊\n\n"
-            "I'm NovaMart's AI Support Assistant. Whenever you need help with an **order status**, "
-            "a **return/refund**, **shipping & warranty policies**, or connecting with a **human specialist**, just let me know!"
+            "That's very kind of you — glad to help! 😊\n\n"
+            "I'm NovaMart's AI Support Assistant. Ask me anytime about **order status**, "
+            "**returns & refunds**, **shipping & warranty policies**, or connecting with a **human specialist**."
         )
 
     if intent == "out_of_scope":
+        if is_fr:
+            return (
+                "Merci pour votre message ! Je suis spécialisé uniquement dans le **support client NovaMart** "
+                "(suivi de commande, retours & remboursements, livraison, garantie et calcul de remise).\n\n"
+                "Comment puis-je vous aider concernant votre commande ou votre compte NovaMart ?"
+            )
         return (
-            "I appreciate you reaching out! I'm specifically trained to assist with **NovaMart customer support** "
+            "I appreciate you reaching out! I am specifically trained for **NovaMart customer support** "
             "(order tracking, returns & refunds, shipping/warranty policies, and price estimates).\n\n"
-            "Could you let me know how I can help with your NovaMart order or account?"
+            "How can I help with your NovaMart order or account?"
         )
 
-    if intent == "human_escalation" and "escalation_agent" in state:
+    if "escalation_agent" in state:
         tkt = state["escalation_agent"]
+        if is_fr:
+            return (
+                f"Votre demande nécessite l'intervention directe d'un spécialiste. J'ai créé un ticket prioritaire avec tout le contexte :\n\n"
+                f"- **Ticket :** `{tkt['ticket_id']}`\n"
+                f"- **Priorité :** **{tkt['priority']}** (Niveau {tkt.get('tier', 'Standard')} • Émotion détectée : `{tkt.get('emotion', 'neutral')}`)\n"
+                f"- **Délai garanti (SLA) :** Sous **{tkt.get('sla_hours', 24)} heures**\n"
+                f"- **Statut :** Ouvert — l'historique complet est transmis au conseiller."
+            )
         return (
-            f"I understand this needs direct attention from a specialist. I have escalated your case and created a priority support ticket:\n\n"
+            f"I understand this needs direct attention from a specialist. I have escalated your case and created a priority ticket:\n\n"
             f"- **Ticket ID:** `{tkt['ticket_id']}`\n"
-            f"- **Priority:** **{tkt['priority']}** ({tkt.get('tier', 'Standard')} Tier)\n"
-            f"- **Guaranteed Response SLA:** Within **{tkt.get('sla_hours', 24)} hours**\n"
-            f"- **Status:** Open — full conversation context attached so you won't have to repeat yourself."
+            f"- **Priority:** **{tkt['priority']}** ({tkt.get('tier', 'Standard')} Tier • Detected emotion: `{tkt.get('emotion', 'neutral')}`)\n"
+            f"- **Guaranteed SLA:** Within **{tkt.get('sla_hours', 24)} hours**\n"
+            f"- **Status:** Open — full conversation transcript attached."
         )
 
-    if intent == "return_reason_confirmation" and "refund_agent" in state:
-        ref = state["refund_agent"]
-        return (
-            f"No problem at all — changing your mind is completely covered under NovaMart's return policy! "
-            f"Your return has been **approved and initiated**.\n\n"
-            f"- **Return Reference:** `{ref.get('return_reference')}`\n"
-            f"- **Order:** `{ref.get('order_id')}` ({ref.get('product_name', 'Item')})\n"
-            f"- **Recorded Reason:** Changed mind\n"
-            f"- **Refund Amount:** **${ref.get('refund_amount', 0):.2f}** (original payment method within 5–7 business days after receipt)\n"
-            f"- **Packaging Note:** Please return the item in its original packaging with all accessories included.\n\n"
-            f"Your prepaid return shipping label is ready at `{ref.get('prepaid_label_url')}`."
-        )
-
-    if intent == "return_refund_request" and "refund_agent" in state:
+    if intent in ("return_refund_request", "return_reason_confirmation") and "refund_agent" in state:
         ref = state["refund_agent"]
         inv = state.get("inventory_agent", {})
         order = inv.get("target_order") or {}
-        if ref.get("eligible"):
+        status = ref.get("status")
+
+        if status == "AUTO_APPROVED":
+            if is_fr:
+                return (
+                    f"Votre retour pour **{ref.get('product_name')}** (Commande `{ref.get('order_id')}`) est **éligible et approuvé automatiquement** (`<= ${REFUND_AUTO_THRESHOLD:.0f}`) !\n\n"
+                    f"- **Référence retour :** `{ref.get('return_reference')}` (Dossier `{ref.get('approval_id')}`)\n"
+                    f"- **Montant remboursé :** **${ref.get('refund_amount', 0):.2f}** (sous 5 à 7 jours ouvrés après réception)\n"
+                    f"- **Note d'emballage :** Merci de renvoyer l'article dans son emballage d'origine avec les accessoires.\n\n"
+                    f"Votre étiquette prépayée est prête : `{ref.get('prepaid_label_url')}`."
+                )
             return (
-                f"Great news! Your return request for **{order.get('product_name', 'your item')}** "
-                f"(Order `{order.get('order_id', 'N/A')}`) is **eligible for a full refund**.\n\n"
+                f"Great news! Your return for **{ref.get('product_name')}** (Order `{ref.get('order_id')}`) is **auto-approved** (`<= ${REFUND_AUTO_THRESHOLD:.0f}`)!\n\n"
+                f"- **Return Reference:** `{ref.get('return_reference')}` (Approval ID `{ref.get('approval_id')}`)\n"
+                f"- **Refund Amount:** **${ref.get('refund_amount', 0):.2f}** (processed within 5–7 business days after receipt)\n"
+                f"- **Packaging Note:** Please return the item in original packaging with all accessories.\n\n"
+                f"Your prepaid return shipping label is ready at `{ref.get('prepaid_label_url')}`."
+            )
+
+        if status == "PENDING_APPROVAL":
+            if is_fr:
+                return (
+                    f"Votre demande de remboursement pour **{ref.get('product_name')}** (Commande `{ref.get('order_id')}`) est **éligible** et placée en **file d'approbation superviseur** (montant **${ref.get('refund_amount', 0):.2f}** supérieur au seuil autonome de **${REFUND_AUTO_THRESHOLD:.2f}**).\n\n"
+                    f"- **Référence d'approbation :** `{ref.get('approval_id')}`\n"
+                    f"- **Statut :** En attente de validation superviseur (`PENDING_APPROVAL`)\n"
+                    f"- **Prochaine étape :** Dès validation par un superviseur, votre étiquette prépayée et le remboursement seront déclenchés automatiquement."
+                )
+            return (
+                f"Your return for **{ref.get('product_name')}** (Order `{ref.get('order_id')}`) is **eligible** and has been queued for **supervisor approval** (amount **${ref.get('refund_amount', 0):.2f}** exceeds the **${REFUND_AUTO_THRESHOLD:.2f}** autonomous limit).\n\n"
+                f"- **Approval Queue ID:** `{ref.get('approval_id')}`\n"
+                f"- **Status:** `PENDING_APPROVAL`\n"
+                f"- **Next step:** Once a supervisor approves in the Back-Office queue, your prepaid return label and refund will be issued immediately."
+            )
+
+        if ref.get("eligible"):
+            amt = float(ref.get("refund_amount", 0))
+            if is_fr:
+                threshold_note = (
+                    f"(Validation superviseur requise car > ${REFUND_AUTO_THRESHOLD:.0f})"
+                    if amt > REFUND_AUTO_THRESHOLD
+                    else f"(Approbation automatique immédiate car <= ${REFUND_AUTO_THRESHOLD:.0f})"
+                )
+                return (
+                    f"Bonne nouvelle ! Votre demande de retour pour **{order.get('product_name', ref.get('product_name', 'article'))}** "
+                    f"(Commande `{order.get('order_id', ref.get('order_id'))}`) est **éligible au remboursement**.\n\n"
+                    f"- **Niveau client :** {ref['tier']} (délai de retour de {ref['return_window_days']} jours)\n"
+                    f"- **Ancienneté commande :** {ref.get('days_elapsed')} jours\n"
+                    f"- **Montant estimé :** **${amt:.2f}** {threshold_note}\n\n"
+                    f"**Prochaine étape :** Indiquez simplement votre motif de retour (même *j'ai changé d'avis*) pour lancer la procédure."
+                )
+            threshold_note = (
+                f"(Supervisor approval required since > ${REFUND_AUTO_THRESHOLD:.0f})"
+                if amt > REFUND_AUTO_THRESHOLD
+                else f"(Instant auto-approval since <= ${REFUND_AUTO_THRESHOLD:.0f})"
+            )
+            return (
+                f"Great news! Your return request for **{order.get('product_name', ref.get('product_name', 'your item'))}** "
+                f"(Order `{order.get('order_id', ref.get('order_id'))}`) is **eligible for a refund**.\n\n"
                 f"- **Customer Tier:** {ref['tier']} ({ref['return_window_days']}-day return window)\n"
                 f"- **Days Since Order:** {ref.get('days_elapsed')} days\n"
-                f"- **Estimated Refund:** ${ref.get('refund_amount', 0):.2f} (processed in 5–7 business days)\n\n"
-                f"**Next step:** Reply with your reason for returning the item (even simply *changed mind*) and we will issue your prepaid return label right away."
+                f"- **Estimated Refund:** **${amt:.2f}** {threshold_note}\n\n"
+                f"**Next step:** Reply with your return reason (even simply *changed mind*) to proceed."
+            )
+
+        if is_fr:
+            return (
+                f"J'ai examiné la commande `{ref.get('order_id', 'N/A')}` : elle n'est malheureusement **pas éligible** à un retour standard.\n\n"
+                f"- **Motif :** {ref.get('reason')}\n"
+                f"- **Politique ({ref.get('tier', 'Standard')}) :** délai de {ref.get('return_window_days', 30)} jours."
             )
         return (
-            f"I reviewed your order `{ref.get('order_id', 'N/A')}` and unfortunately it is **not eligible** for a standard return.\n\n"
-            f"- **Reason:** {ref['reason']}\n"
-            f"- **Your Tier Policy:** {ref['tier']} customers have a {ref['return_window_days']}-day return window.\n\n"
-            f"If the item arrived damaged or defective, please let us know so we can check warranty coverage!"
+            f"I reviewed order `{ref.get('order_id', 'N/A')}` and unfortunately it is **not eligible** for a standard return.\n\n"
+            f"- **Reason:** {ref.get('reason')}\n"
+            f"- **Your Tier Policy:** {ref.get('tier', 'Standard')} customers have a {ref.get('return_window_days', 30)}-day return window."
         )
 
     if intent == "price_calculation" and "calculator" in state:
         c = state["calculator"]
+        qty_str = str(int(c["quantity"])) if c["quantity"].is_integer() else str(c["quantity"])
+        if is_fr:
+            return (
+                f"Voici le détail du calcul :\n\n"
+                f"- **Sous-total :** {qty_str} × ${c['unit_price']:.2f} = **${c['subtotal']:.2f}**\n"
+                f"- **Remise ({c['discount_percent']:g}%) :** -${c['discount_amount']:.2f}\n"
+                f"- **Total final :** **${c['final_total']:.2f}**"
+            )
         return (
             f"Here is your price breakdown:\n\n"
-            f"- **Subtotal:** {int(c['quantity']) if c['quantity'].is_integer() else c['quantity']} × ${c['unit_price']:.2f} = **${c['subtotal']:.2f}**\n"
+            f"- **Subtotal:** {qty_str} × ${c['unit_price']:.2f} = **${c['subtotal']:.2f}**\n"
             f"- **Discount ({c['discount_percent']:g}%):** -${c['discount_amount']:.2f}\n"
             f"- **Final Total:** **${c['final_total']:.2f}**"
         )
 
-    if intent in ("policy_inquiry", "general_support") and "policy_agent" in state:
-        return (
-            "Here is what I retrieved in parallel across NovaMart's **Returns**, **Shipping**, and **Warranty** Knowledge Bases:\n\n"
-            "- **Return Window:** 30 days (Standard) | **60 days (Premium)** — includes change-of-mind returns in original packaging.\n"
-            "- **Shipping:** Free Standard over $50 | **Free Expedited Shipping (2–3 days) for Premium members**.\n"
-            "- **Electronics Warranty:** 2 years (Standard) | **3 years automatic for Premium members**.\n"
-            "- **Premium Qualification:** Spend $500+ OR place 20+ orders in a calendar year.\n\n"
-            "*(Sources: `policies/returns/return_policy.txt`, `policies/shipping/shipping_policy.txt`, `policies/warranty/warranty_policy.txt`)*"
+    if "policy_agent" in state:
+        pol = state["policy_agent"]
+        cites = pol.get("citations") or []
+        passages = pol.get("passages") or []
+        cite_str = ", ".join(f"`{c}`" for c in cites[:4]) if cites else (
+            "`policies/fr/returns/politique_retour.txt`" if is_fr else "`policies/returns/return_policy.txt`"
         )
+        bullets = "\n".join(f"- {p['text'].lstrip('- ').strip()}" for p in passages[:5])
+        if bullets:
+            header = (
+                "Voici les éléments vérifiés issus de nos 3 bases de connaissances NovaMart (Retours, Livraison, Garantie) :"
+                if is_fr
+                else "Here is what I retrieved in parallel across NovaMart's **Returns**, **Shipping**, and **Warranty** Knowledge Bases:"
+            )
+            return f"{header}\n\n{bullets}\n\n*(Sources : {cite_str})*"
+        if is_fr:
+            return f"Aucune clause pertinente trouvée.\n\n*(Sources : {cite_str})*"
+        return f"No matching policy passage found.\n\n*(Sources: {cite_str})*"
 
     if "inventory_agent" in state:
-        order = state["inventory_agent"].get("target_order")
-        cust = state["inventory_agent"].get("customer") or {}
+        inv = state["inventory_agent"]
+        order = inv.get("target_order")
+        cust = inv.get("customer") or {}
         if order:
+            if is_fr:
+                return (
+                    f"Voici les détails de votre commande **`{order['order_id']}`** :\n\n"
+                    f"- **Produit :** {order['product_name']}\n"
+                    f"- **Statut :** {order['status'].capitalize()}\n"
+                    f"- **Date de commande :** {order['order_date']} (il y a {order['days_ago']} jours)\n"
+                    f"- **Prix :** ${order['price']:.2f}\n"
+                    f"- **Numéro de suivi :** `{order['tracking_number']}`\n"
+                    f"- **Niveau client :** {cust.get('tier', 'Standard')}"
+                )
             return (
                 f"Here are the details for your order **`{order['order_id']}`**:\n\n"
                 f"- **Product:** {order['product_name']}\n"
@@ -716,5 +1644,11 @@ def _fallback_synthesize(intent: str, state: Dict[str, Any]) -> str:
                 f"- **Tracking Number:** `{order['tracking_number']}`\n"
                 f"- **Account Tier:** {cust.get('tier', 'Standard')}"
             )
+        req_oid = inv.get("requested_order_id")
+        if is_fr:
+            return f"Aucune commande `{req_oid or ''}` n'a été trouvée sur votre compte authentifié."
+        return f"Order `{req_oid or ''}` was not found under your authenticated account."
 
+    if is_fr:
+        return "Bienvenue sur le support NovaMart ! Posez-moi une question sur une commande, un retour/remboursement ou nos politiques."
     return "Welcome to NovaMart Support! Ask me about an order, a return/refund request, or our shipping & warranty policies."

@@ -1,13 +1,31 @@
+---
+title: NovaMart Multi-Agent AI Support
+emoji: 🛡️
+colorFrom: indigo
+colorTo: emerald
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # NovaMart — Enterprise Multi-Agent Customer Support System
 
 [![AWS Bedrock](https://img.shields.io/badge/AWS-Bedrock_AgentCore-FF9900?style=flat-square&logo=amazonwebservices&logoColor=white)](https://aws.amazon.com/bedrock/)
 [![Strands Agents SDK](https://img.shields.io/badge/SDK-Strands_Agents-6366F1?style=flat-square)](https://strandsagents.com/)
 [![FastAPI](https://img.shields.io/badge/Live_Demo-FastAPI_+_Gemini-009688?style=flat-square&logo=fastapi&logoColor=white)](./demo_app)
-[![Tests](https://img.shields.io/badge/Test_Suite-120%2F120_Passing_(100%25)-10B981?style=flat-square)](./screenshots/test_results_120_120.png)
+[![Eval CI](https://img.shields.io/badge/Eval_300_Cases-CI_Gate_Passing-10B981?style=flat-square)](./.github/workflows/eval-ci.yml)
 
 > **Production-grade hierarchical Multi-Agent AI system** automating e-commerce customer support with **Amazon Bedrock AgentCore**, **Strands Agents SDK**, **Parallel Multi-Agent RAG (3 S3 Vectors Knowledge Bases)**, **DynamoDB Optimistic Concurrency Locking**, **Bedrock Guardrails**, and **CloudWatch / X-Ray Distributed Tracing**.
 >
-> Includes a **Dual-Mode Live Demo Web Console** (`demo_app/`) powered by **FastAPI + Google Gemini API** so anyone can test the full 5-agent routing workflow and live interactive Service Map at **\$0/month**.
+> Upgraded to **v2.0 Enterprise Production Platform** (`demo_app/`, `eval/`, `tests/`) featuring **Zero-Trust JWT & RBAC**, **$100 HITL Refund Approval Queue**, **Append-Only PII-Masked Audit Log**, **Contextual Grounding & Calculated Confidence Score**, **Native Bilingual FR/EN**, **SSE Streaming**, **Signed WhatsApp/Telegram Webhooks**, **GDPR Long-Term Memory**, and **Automated 300-Conversation CI Evaluation** at **\$0/month**.
+
+### v2.0 Production Engineering Pillars
+
+- **Zero-Trust JWT Identity & Tenant Isolation (`demo_app/auth.py`)** : HS256 JWT + Cognito JWKS hook; `customer_id` is extracted strictly from JWT `sub` (never from JSON body or LLM args); cross-customer order queries are deterministically denied and audited.
+- **Human-in-the-Loop Escalation & Refund Queue (`demo_app/gemini_orchestrator.py`)** : Enriched escalation tickets (intent, detected emotion/anger, fraud flag, confidence score `< 0.65`, PII-masked transcript) + `$100` refund threshold (`AUTO_APPROVED` vs supervisor `PENDING_APPROVAL` RBAC queue).
+- **Anti-Hallucination & Calculated Confidence** : Contextual grounding verification on policy claims & citations + deterministic formula (`0.30*retrieval + 0.30*tools + 0.25*grounding + 0.15*intent`).
+- **Immutable Audit Log & Metrics (`demo_app/audit.py`)** : Append-only SQLite audit trail protected by `BEFORE UPDATE/DELETE` triggers with automatic Credit Card, SSN, Email & Phone masking, plus P50/P95 latency, cost/conv, and resolution metrics.
+- **Automated 300-Case Evaluation & CI Gate (`eval/`, `.github/workflows/eval-ci.yml`)** : 150 FR + 150 EN conversations (including 20% adversarial prompt injections, cross-customer theft, fraud & PII) verified automatically on every push.
 
 ---
 
