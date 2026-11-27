@@ -25,11 +25,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r demo_app/requirements.txt pytest
 
-      - name: Run Production Security, RBAC & HITL Test Suite
+      - name: Run Production Security, RBAC, HITL & CRM Adapter Test Suite
         env:
           DISABLE_RATE_LIMIT: "1"
         run: |
-          pytest tests/test_production_features.py -v
+          pytest tests/test_production_features.py tests/test_crm_adapters.py -v
 
       - name: Generate & Validate 300-Conversation Evaluation Benchmark (FR/EN + 20% Adversarial)
         run: |

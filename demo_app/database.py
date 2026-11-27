@@ -100,27 +100,57 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _migrate_support_tickets(cur: sqlite3.Cursor) -> None:
-    """Safely add new P0/P1 columns to an existing support_tickets table if missing."""
+def _migrate_table_columns(
+    cur: sqlite3.Cursor,
+    table_name: str,
+    desired_columns: List[tuple[str, str]],
+) -> None:
+    """Safely add missing columns during non-destructive schema upgrades."""
     existing_cols = {
         row["name"]
-        for row in cur.execute("PRAGMA table_info(support_tickets)").fetchall()
+        for row in cur.execute(f"PRAGMA table_info({table_name})").fetchall()
     }
-    desired_columns = [
-        ("intent", "TEXT DEFAULT 'human_escalation'"),
-        ("emotion", "TEXT DEFAULT 'neutral'"),
-        ("confidence_score", "REAL DEFAULT 0.5"),
-        ("fraud_flag", "INTEGER DEFAULT 0"),
-        ("escalation_reason", "TEXT DEFAULT ''"),
-        ("transcript_json", "TEXT DEFAULT '[]'"),
-        ("assigned_to", "TEXT DEFAULT 'human-queue'"),
-        ("resolved_by", "TEXT"),
-        ("resolution_note", "TEXT"),
-        ("resolved_at", "TEXT"),
-    ]
     for col_name, col_def in desired_columns:
         if col_name not in existing_cols:
-            cur.execute(f"ALTER TABLE support_tickets ADD COLUMN {col_name} {col_def}")
+            cur.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+
+
+def _migrate_support_tickets(cur: sqlite3.Cursor) -> None:
+    """Safely add P0/P1 & CRM adapter columns to an existing support_tickets table."""
+    _migrate_table_columns(
+        cur,
+        "support_tickets",
+        [
+            ("intent", "TEXT DEFAULT 'human_escalation'"),
+            ("emotion", "TEXT DEFAULT 'neutral'"),
+            ("confidence_score", "REAL DEFAULT 0.5"),
+            ("fraud_flag", "INTEGER DEFAULT 0"),
+            ("escalation_reason", "TEXT DEFAULT ''"),
+            ("transcript_json", "TEXT DEFAULT '[]'"),
+            ("assigned_to", "TEXT DEFAULT 'human-queue'"),
+            ("resolved_by", "TEXT"),
+            ("resolution_note", "TEXT"),
+            ("resolved_at", "TEXT"),
+            ("crm_provider", "TEXT DEFAULT 'local'"),
+            ("crm_external_id", "TEXT"),
+            ("crm_external_url", "TEXT"),
+            ("crm_sync_status", "TEXT DEFAULT 'LOCAL_ONLY'"),
+            ("crm_payload_json", "TEXT DEFAULT '{}'"),
+        ],
+    )
+
+
+def _migrate_refund_approvals(cur: sqlite3.Cursor) -> None:
+    """Safely add CRM adapter columns to an existing refund_approvals table."""
+    _migrate_table_columns(
+        cur,
+        "refund_approvals",
+        [
+            ("crm_provider", "TEXT"),
+            ("crm_external_id", "TEXT"),
+            ("crm_external_url", "TEXT"),
+        ],
+    )
 
 
 def init_db() -> None:
@@ -188,7 +218,12 @@ def init_db() -> None:
                 assigned_to TEXT DEFAULT 'human-queue',
                 resolved_by TEXT,
                 resolution_note TEXT,
-                resolved_at TEXT
+                resolved_at TEXT,
+                crm_provider TEXT DEFAULT 'local',
+                crm_external_id TEXT,
+                crm_external_url TEXT,
+                crm_sync_status TEXT DEFAULT 'LOCAL_ONLY',
+                crm_payload_json TEXT DEFAULT '{}'
             );
 
             CREATE TABLE IF NOT EXISTS refund_approvals (
@@ -205,7 +240,10 @@ def init_db() -> None:
                 decided_by TEXT,
                 decision_note TEXT,
                 created_at TEXT NOT NULL,
-                decided_at TEXT
+                decided_at TEXT,
+                crm_provider TEXT,
+                crm_external_id TEXT,
+                crm_external_url TEXT
             );
 
             CREATE TABLE IF NOT EXISTS audit_log (
@@ -279,6 +317,7 @@ def init_db() -> None:
         )
 
         _migrate_support_tickets(cur)
+        _migrate_refund_approvals(cur)
 
         for c in CUSTOMERS:
             cur.execute(
@@ -631,6 +670,65 @@ def resolve_support_ticket(
         conn.close()
 
 
+def get_support_ticket(ticket_id: str) -> Optional[Dict[str, Any]]:
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT * FROM support_tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["fraud_flag"] = bool(item.get("fraud_flag", 0))
+        return item
+    finally:
+        conn.close()
+
+
+def find_ticket_by_external_id(crm_external_id: str) -> Optional[Dict[str, Any]]:
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM support_tickets WHERE crm_external_id = ? ORDER BY created_at DESC LIMIT 1",
+            (crm_external_id,),
+        ).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["fraud_flag"] = bool(item.get("fraud_flag", 0))
+        return item
+    finally:
+        conn.close()
+
+
+def update_ticket_crm_sync(
+    ticket_id: str,
+    crm_provider: str,
+    crm_external_id: Optional[str],
+    crm_external_url: Optional[str],
+    crm_sync_status: str,
+    crm_payload_json: str = "{}",
+) -> Optional[Dict[str, Any]]:
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE support_tickets
+            SET crm_provider = ?, crm_external_id = ?, crm_external_url = ?,
+                crm_sync_status = ?, crm_payload_json = ?
+            WHERE ticket_id = ?
+            """,
+            (crm_provider, crm_external_id, crm_external_url, crm_sync_status, crm_payload_json, ticket_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM support_tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        item = dict(row)
+        item["fraud_flag"] = bool(item.get("fraud_flag", 0))
+        return item
+    finally:
+        conn.close()
+
+
 # ── Refund HITL Approval Queue ───────────────────────────────────────────────
 
 def create_refund_approval(
@@ -722,6 +820,34 @@ def get_refund_approval(approval_id: str) -> Optional[Dict[str, Any]]:
             (approval_id,),
         ).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def update_refund_crm_sync(
+    approval_id: str,
+    crm_provider: str,
+    crm_external_id: Optional[str],
+    crm_external_url: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE refund_approvals
+            SET crm_provider = ?, crm_external_id = ?, crm_external_url = ?
+            WHERE approval_id = ?
+            """,
+            (crm_provider, crm_external_id, crm_external_url, approval_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM refund_approvals WHERE approval_id = ?",
+            (approval_id,),
+        ).fetchone()
+        return dict(row)
     finally:
         conn.close()
 

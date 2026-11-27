@@ -368,6 +368,26 @@
 
     <div id="boAlert" class="hidden rounded-xl p-3 text-xs border"></div>
 
+    <!-- Pluggable CRM / Ticketing Adapters Bar -->
+    <div class="glass rounded-xl p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div>
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+            🔌 Connecteur CRM / Ticketing Actif (Pattern Adapter Pluggable)
+          </h3>
+          <p class="text-[11px] text-slate-400">
+            Chaque escalade IA et file HITL (&gt; $100) se synchronise vers le CRM sélectionné. Zendesk est activé par défaut en exemple.
+          </p>
+        </div>
+        <span id="activeCrmBadge" class="px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 text-[11px] font-mono">
+          CRM: zendesk
+        </span>
+      </div>
+      <div id="crmAdapterList" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <div class="text-slate-500 italic">Chargement des adaptateurs CRM...</div>
+      </div>
+    </div>
+
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
       <!-- Refunds HITL Queue -->
       <div class="glass rounded-xl p-4">
@@ -874,15 +894,18 @@
       if (!staffJwt) return;
       const headers = { Authorization: `Bearer ${staffJwt}` };
 
-      const [refRes, tktRes, audRes] = await Promise.all([
+      const [refRes, tktRes, crmRes, audRes] = await Promise.all([
         fetch('/api/backoffice/refunds', { headers }),
         fetch('/api/backoffice/tickets', { headers }),
+        fetch('/api/backoffice/crm/adapters', { headers }),
         fetch('/api/backoffice/audit?limit=40', { headers }),
       ]);
 
       const refData = await refRes.json();
       const tktData = await tktRes.json();
+      const crmData = await crmRes.json();
 
+      renderCrmAdapters(crmData);
       renderRefundQueue(refData.refunds || []);
       renderTicketQueue(tktData.tickets || []);
 
@@ -896,6 +919,80 @@
       refreshTopBadges();
     }
 
+    function renderCrmAdapters(crmData) {
+      const box = document.getElementById('crmAdapterList');
+      const badge = document.getElementById('activeCrmBadge');
+      const adapters = crmData.adapters || [];
+      badge.textContent = `CRM Actif: ${crmData.active_provider || 'zendesk'}`;
+
+      box.innerHTML = adapters.map(a => {
+        const isActive = Boolean(a.active);
+        const borderCls = isActive
+          ? 'border-emerald-500/70 bg-emerald-950/30'
+          : 'border-slate-700/80 bg-slate-900/90 hover:bg-slate-800';
+        const modeBadge = a.mode === 'live'
+          ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">LIVE API</span>'
+          : '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px]">SANDBOX</span>';
+        const actionBtn = isActive
+          ? '<span class="text-[11px] font-semibold text-emerald-400">✓ Connecté</span>'
+          : `<button onclick="switchCrmAdapter('${escapeHtml(a.provider)}')" class="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold">Activer</button>`;
+
+        return `
+          <div class="p-3 rounded-lg border ${borderCls} flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-white">${escapeHtml(a.display_name)}</span>
+              ${modeBadge}
+            </div>
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <code>provider=${escapeHtml(a.provider)}</code>
+              ${actionBtn}
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    async function switchCrmAdapter(provider) {
+      const res = await fetch('/api/backoffice/crm/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffJwt}`,
+        },
+        body: JSON.stringify({ provider }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showBoAlert(`⛔ HTTP ${res.status} (switch CRM) : ${data.detail}`, true);
+      } else {
+        showBoAlert(`🔌 Connecteur CRM basculé sur : ${data.active_provider}`, false);
+        refreshBackOffice();
+      }
+    }
+
+    async function simulateCrmWebhookResolve(provider, ticketId, approvalId, refundDecision = null) {
+      const body = {
+        ticket_id: ticketId || null,
+        approval_id: approvalId || null,
+        refund_decision: refundDecision,
+        note: `Validé depuis ${provider} (${staffUser.sub})`,
+      };
+      const res = await fetch(`/api/webhooks/crm/${provider}/simulate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffJwt}`,
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showBoAlert(`⛔ HTTP ${res.status} (webhook CRM ${provider}) : ${data.detail}`, true);
+      } else {
+        showBoAlert(`✅ Webhook signé ${provider} vérifié & traité (${data.result.status})`, false);
+        refreshBackOffice();
+      }
+    }
+
     function renderRefundQueue(refunds) {
       const box = document.getElementById('refundQueueList');
       if (!refunds.length) {
@@ -907,8 +1004,17 @@
           r.status === 'PENDING_APPROVAL' ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' :
           r.status === 'REJECTED' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
           'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+        const crmBadge = r.crm_external_id
+          ? `<div class="text-[11px] text-cyan-300 mt-1 font-mono">CRM: ${escapeHtml(r.crm_provider || 'local')} &bull; ${escapeHtml(r.crm_external_id)}</div>`
+          : '';
+        const crmApproveBtn = (r.status === 'PENDING_APPROVAL' && r.crm_provider && r.crm_provider !== 'local')
+          ? `<button onclick="simulateCrmWebhookResolve('${escapeHtml(r.crm_provider)}', null, '${escapeHtml(r.approval_id)}', 'APPROVED')"
+                    class="px-2.5 py-1 rounded bg-cyan-700 hover:bg-cyan-600 text-white font-semibold">
+               ⚡ Approuver via ${escapeHtml(r.crm_provider)}
+             </button>`
+          : '';
         const actions = r.status === 'PENDING_APPROVAL' ? `
-          <div class="mt-2 flex gap-2">
+          <div class="mt-2 flex flex-wrap gap-2">
             <button onclick="decideRefund('${escapeHtml(r.approval_id)}', 'approve')"
                     class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
               ✓ Approuver
@@ -917,6 +1023,7 @@
                     class="px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-600 text-white font-semibold">
               ✗ Rejeter
             </button>
+            ${crmApproveBtn}
           </div>` : `<div class="mt-1 text-[11px] text-slate-400">Décidé par : <code>${escapeHtml(r.decided_by || '-')}</code></div>`;
 
         return `
@@ -926,6 +1033,7 @@
               <span class="px-2 py-0.5 rounded border text-[10px] font-mono ${badgeClass}">${escapeHtml(r.status)}</span>
             </div>
             <div class="text-[11px] text-slate-400 mt-1">${escapeHtml(r.product_name)} &bull; Client <code>${escapeHtml(r.customer_id)}</code></div>
+            ${crmBadge}
             <div class="text-[11px] text-slate-300 mt-1">Motif : ${escapeHtml(r.reason)}</div>
             ${actions}
           </div>`;
@@ -958,14 +1066,30 @@
       }
       box.innerHTML = tickets.map(t => {
         const priColor = t.priority === 'CRITICAL' ? 'bg-rose-600 text-white' : 'bg-orange-500/20 text-orange-300 border border-orange-500/40';
+        const crmPill = t.crm_external_id
+          ? `<span class="px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-700/70 text-cyan-300 text-[10px] font-mono">${escapeHtml(t.crm_provider)} • ${escapeHtml(t.crm_external_id)} (${escapeHtml(t.crm_sync_status || '')})</span>`
+          : '';
+        const crmSimBtn = (t.status === 'OPEN' && t.crm_provider && t.crm_provider !== 'local')
+          ? `<button onclick="simulateCrmWebhookResolve('${escapeHtml(t.crm_provider)}', '${escapeHtml(t.ticket_id)}', null)" class="px-2.5 py-1 rounded bg-cyan-700 hover:bg-cyan-600 text-white font-semibold">⚡ Résoudre via ${escapeHtml(t.crm_provider)} (Webhook)</button>`
+          : '';
         const btn = t.status === 'OPEN'
-          ? `<button onclick="resolveTicket('${escapeHtml(t.ticket_id)}')" class="mt-2 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">Marquer Résolu</button>`
+          ? `<div class="mt-2 flex flex-wrap gap-2">
+               <button onclick="resolveTicket('${escapeHtml(t.ticket_id)}')" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">Marquer Résolu</button>
+               ${crmSimBtn}
+             </div>`
           : `<div class="mt-1 text-[11px] text-emerald-400">✓ Résolu par ${escapeHtml(t.resolved_by || '-')}</div>`;
+        const crmPayloadDetails = t.crm_payload_json && t.crm_payload_json !== '{}'
+          ? `<details class="mt-1 text-[11px] text-slate-400">
+               <summary class="cursor-pointer text-cyan-300 hover:text-cyan-200">Voir payload CRM synchronisé (${escapeHtml(t.crm_provider)})</summary>
+               <pre class="mt-1 p-2 rounded bg-slate-950 border border-slate-800 text-[10px] whitespace-pre-wrap">${escapeHtml(t.crm_payload_json)}</pre>
+             </details>`
+          : '';
         return `
           <div class="p-3 rounded-lg bg-slate-900/90 border border-slate-800">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-semibold text-white">${escapeHtml(t.ticket_id)} &bull; ${escapeHtml(t.customer_id)}</span>
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                ${crmPill}
                 ${t.fraud_flag ? '<span class="px-1.5 py-0.5 rounded bg-rose-900 text-rose-200 text-[10px]">FRAUDE</span>' : ''}
                 <span class="px-1.5 py-0.5 rounded text-[10px] font-mono ${priColor}">${escapeHtml(t.priority)}</span>
                 <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">${escapeHtml(t.status)}</span>
@@ -979,6 +1103,7 @@
               <summary class="cursor-pointer text-indigo-300 hover:text-indigo-200">Voir transcription PII-masquée</summary>
               <pre class="mt-1 p-2 rounded bg-slate-950 border border-slate-800 text-[10px] whitespace-pre-wrap">${escapeHtml(t.transcript_json || '[]')}</pre>
             </details>
+            ${crmPayloadDetails}
             ${btn}
           </div>`;
       }).join('');

@@ -24,6 +24,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from demo_app import audit, auth, database, gemini_orchestrator
+from demo_app.crm_adapters import CRMAdapter, crm_registry
 
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "novamart-verify-token")
 WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "novamart-whatsapp-demo-secret")
@@ -282,5 +283,206 @@ def simulate_signed_whatsapp_webhook(
         "signature_verified": verified,
         "message_id": msg_id,
         "payload": wa_payload,
+        "result": result,
+    }
+
+
+# ── Bidirectional Plug-and-Play CRM Webhooks (Zendesk, Freshdesk, Jira, etc.) ─
+
+class SimulateCRMWebhookRequest(BaseModel):
+    ticket_id: Optional[str] = Field(default=None, max_length=64)
+    approval_id: Optional[str] = Field(default=None, max_length=64)
+    refund_decision: Optional[str] = Field(default=None, max_length=16)  # APPROVED | REJECTED
+    event_id: Optional[str] = Field(default=None, max_length=128)
+    note: str = Field(default="Resolved by supervisor inside CRM", max_length=400)
+
+
+def _process_crm_webhook_event(
+    adapter: CRMAdapter,
+    raw_body: bytes,
+    headers: Dict[str, str],
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Verify signature, deduplicate, and synchronize inbound CRM event into NovaMart."""
+    provider = adapter.provider_name
+    if not adapter.verify_webhook_signature(raw_body, headers):
+        audit.record_audit(
+            trace_id="crm-webhook-sec",
+            session_id=f"crm:{provider}",
+            actor_id="untrusted_crm_webhook",
+            actor_role=f"crm_webhook_{provider}",
+            action="CRM_WEBHOOK_SIGNATURE_INVALID",
+            tool_name=f"CRMAdapter:{provider}",
+            input_data={"provider": provider},
+            output_data={"rejected": True},
+            decision="FORBIDDEN_403",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Invalid webhook signature for CRM provider '{provider}'.",
+        )
+
+    event = adapter.parse_webhook_event(payload)
+    idem_channel = f"crm:{provider}"
+    existing = database.get_webhook_idempotency(idem_channel, event.event_id)
+    if existing:
+        audit.record_audit(
+            trace_id="crm-webhook-dedup",
+            session_id=idem_channel,
+            actor_id=event.actor,
+            actor_role=f"crm_webhook_{provider}",
+            action="CRM_WEBHOOK_DUPLICATE_IGNORED",
+            tool_name=f"CRMAdapter:{provider}",
+            input_data={"event_id": event.event_id},
+            output_data={"idempotent": True},
+            decision="DUPLICATE_IGNORED",
+        )
+        return {
+            "status": "duplicate_ignored",
+            "provider": provider,
+            "event_id": event.event_id,
+            "cached_response": existing["response"],
+        }
+
+    outcome: Dict[str, Any] = {
+        "status": "processed",
+        "provider": provider,
+        "event_id": event.event_id,
+        "event_type": event.event_type,
+        "actor": event.actor,
+    }
+
+    if event.event_type == "ticket_resolved":
+        target_ticket = None
+        if event.internal_ticket_id:
+            target_ticket = database.get_support_ticket(event.internal_ticket_id)
+        if not target_ticket and event.external_ticket_id:
+            target_ticket = database.find_ticket_by_external_id(event.external_ticket_id)
+        if not target_ticket:
+            raise HTTPException(status_code=404, detail="Target NovaMart ticket not found for CRM webhook.")
+        resolved = database.resolve_support_ticket(
+            ticket_id=target_ticket["ticket_id"],
+            resolved_by=f"{provider}:{event.actor}",
+            resolution_note=event.note,
+        )
+        outcome["ticket"] = resolved
+        audit.record_audit(
+            trace_id=f"crm-wb-{target_ticket['ticket_id']}",
+            session_id=target_ticket["session_id"],
+            actor_id=event.actor,
+            actor_role=f"crm_webhook_{provider}",
+            action="CRM_WEBHOOK_TICKET_RESOLVED",
+            tool_name=f"CRMAdapter:{provider}",
+            input_data={"external_ticket_id": event.external_ticket_id, "ticket_id": target_ticket["ticket_id"]},
+            output_data={"status": "RESOLVED"},
+            decision="RESOLVED",
+        )
+
+    elif event.event_type in ("refund_approved", "refund_rejected"):
+        decision = "APPROVED" if event.event_type == "refund_approved" else "REJECTED"
+        apr_id = event.approval_id or event.internal_ticket_id or ""
+        try:
+            updated_apr = database.decide_refund_approval(
+                approval_id=apr_id,
+                decision=decision,
+                decided_by=f"{provider}:{event.actor}",
+                decision_note=event.note,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        outcome["refund"] = updated_apr
+        audit.record_audit(
+            trace_id=updated_apr.get("trace_id", apr_id),
+            session_id=updated_apr.get("session_id", idem_channel),
+            actor_id=event.actor,
+            actor_role=f"crm_webhook_{provider}",
+            action="CRM_WEBHOOK_REFUND_DECIDED",
+            tool_name=f"CRMAdapter:{provider}",
+            input_data={"approval_id": apr_id, "decision": decision},
+            output_data={"status": updated_apr["status"]},
+            decision=decision,
+        )
+
+    database.save_webhook_idempotency(idem_channel, event.event_id, event.actor, outcome)
+    return outcome
+
+
+@router.post("/crm/{provider}")
+async def crm_incoming_webhook(provider: str, request: Request) -> Dict[str, Any]:
+    """Receive signed bidirectional callbacks from Zendesk, Generic CRM, or custom adapters."""
+    try:
+        adapter = crm_registry.get(provider)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Malformed JSON payload.") from exc
+
+    return _process_crm_webhook_event(adapter, raw_body, dict(request.headers), payload)
+
+
+@router.post("/crm/{provider}/simulate")
+def simulate_crm_webhook(
+    provider: str,
+    req: SimulateCRMWebhookRequest,
+    user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> Dict[str, Any]:
+    """Back-Office tool: generate a provider-signed CRM webhook callback (e.g. Zendesk Solved)."""
+    try:
+        adapter = crm_registry.get(provider)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    event_id = (req.event_id or "").strip() or f"{provider}-sim-{uuid.uuid4().hex[:8]}"
+    ticket = database.get_support_ticket(req.ticket_id) if req.ticket_id else None
+    approval = database.get_refund_approval(req.approval_id) if req.approval_id else None
+    if not ticket and not approval:
+        raise HTTPException(status_code=400, detail="Provide a valid ticket_id or approval_id.")
+
+    if provider == "zendesk":
+        sim_payload: Dict[str, Any] = {
+            "event_id": event_id,
+            "actor": user["email"] or user["sub"],
+            "note": req.note,
+            "ticket": {
+                "id": (ticket or approval or {}).get("crm_external_id") or "ZD-SIM01",
+                "external_id": ticket["ticket_id"] if ticket else approval["approval_id"],
+                "status": "solved",
+            },
+        }
+        if approval and req.refund_decision in ("APPROVED", "REJECTED"):
+            sim_payload["approval_id"] = approval["approval_id"]
+            sim_payload["refund_decision"] = req.refund_decision
+    else:
+        ev_type = (
+            "refund_approved"
+            if req.refund_decision == "APPROVED"
+            else ("refund_rejected" if req.refund_decision == "REJECTED" else "ticket_resolved")
+        )
+        sim_payload = {
+            "event_id": event_id,
+            "event_type": ev_type,
+            "external_ticket_id": (ticket or approval or {}).get("crm_external_id"),
+            "internal_ticket_id": ticket["ticket_id"] if ticket else None,
+            "approval_id": approval["approval_id"] if approval else None,
+            "actor": user["email"] or user["sub"],
+            "note": req.note,
+        }
+
+    raw_bytes = json.dumps(sim_payload, ensure_ascii=False).encode("utf-8")
+    sig_headers = adapter.compute_test_webhook_headers(raw_bytes)
+    result = _process_crm_webhook_event(adapter, raw_bytes, sig_headers, sim_payload)
+    return {
+        "simulated_by": user["sub"],
+        "provider": provider,
+        "signature_headers": sig_headers,
+        "signature_verified": True,
+        "payload": sim_payload,
         "result": result,
     }

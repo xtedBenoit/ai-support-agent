@@ -34,6 +34,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 from demo_app import audit, auth, database, gemini_orchestrator, webhooks  # noqa: E402
+from demo_app.crm_adapters import crm_registry  # noqa: E402
 
 # ── Rate Limiter (protects public Gemini API quota) ──────────────────────────
 RATE_LIMIT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_PER_HOUR", "120"))
@@ -115,6 +116,10 @@ class RefundDecisionRequest(BaseModel):
     decision_note: str = Field(default="", max_length=500)
 
 
+class CRMConfigRequest(BaseModel):
+    provider: str = Field(..., min_length=2, max_length=64)
+
+
 # ── Public & Auth Endpoints ──────────────────────────────────────────────────
 
 @app.get("/")
@@ -147,6 +152,8 @@ def health() -> dict:
         ],
         "knowledge_bases": ["returns", "shipping", "warranty"],
         "languages": ["fr", "en"],
+        "crm_provider": crm_registry.get_active().provider_name,
+        "crm_adapters": [a["provider"] for a in crm_registry.list_adapters()],
     }
 
 
@@ -379,7 +386,81 @@ def backoffice_resolve_ticket(
         output_data={"status": "RESOLVED", "resolved_by": current_user["sub"]},
         decision="RESOLVED",
     )
+
+    crm_ext_id = updated.get("crm_external_id")
+    crm_provider = updated.get("crm_provider")
+    if crm_ext_id and crm_provider and crm_provider != "local":
+        try:
+            adapter = crm_registry.get(crm_provider)
+            sync_ref = adapter.update_ticket_status(
+                external_ticket_id=crm_ext_id,
+                status="RESOLVED",
+                note=payload.resolution_note,
+                actor=current_user["sub"],
+            )
+            audit.record_audit(
+                trace_id=f"ticket-{ticket_id}",
+                session_id=updated.get("session_id", "backoffice"),
+                actor_id=current_user["sub"],
+                actor_role=current_user["role"],
+                action="CRM_STATUS_SYNCED",
+                tool_name=f"CRMAdapter:{crm_provider}",
+                input_data={"external_ticket_id": crm_ext_id, "status": "RESOLVED"},
+                output_data={"status": sync_ref.status, "mode": sync_ref.mode},
+                decision=sync_ref.status,
+            )
+            updated["crm_sync"] = sync_ref.model_dump()
+        except Exception as exc:
+            audit.record_audit(
+                trace_id=f"ticket-{ticket_id}",
+                session_id=updated.get("session_id", "backoffice"),
+                actor_id=current_user["sub"],
+                actor_role=current_user["role"],
+                action="CRM_STATUS_SYNC_FAILED",
+                tool_name=f"CRMAdapter:{crm_provider}",
+                input_data={"external_ticket_id": crm_ext_id},
+                output_data={"error": str(exc)},
+                decision="SYNC_FAILED_LOCAL_SAVED",
+            )
     return {"ticket": updated}
+
+
+@app.get("/api/backoffice/crm/adapters")
+def backoffice_list_crm_adapters(
+    current_user: Dict[str, Any] = Depends(auth.require_roles("agent", "supervisor", "admin")),
+) -> dict:
+    return {
+        "active_provider": crm_registry.get_active().provider_name,
+        "adapters": crm_registry.list_adapters(),
+        "viewer": current_user["sub"],
+    }
+
+
+@app.post("/api/backoffice/crm/config")
+def backoffice_switch_crm_adapter(
+    payload: CRMConfigRequest,
+    current_user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> dict:
+    try:
+        adapter = crm_registry.set_active(payload.provider.strip().lower())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    audit.record_audit(
+        trace_id="crm-config",
+        session_id="backoffice",
+        actor_id=current_user["sub"],
+        actor_role=current_user["role"],
+        action="CRM_ADAPTER_SWITCHED",
+        tool_name="CRMRegistry",
+        input_data={"provider": adapter.provider_name},
+        output_data=adapter.health_info(),
+        decision="ACTIVE_CRM_UPDATED",
+    )
+    return {
+        "active_provider": adapter.provider_name,
+        "adapters": crm_registry.list_adapters(),
+    }
 
 
 @app.get("/api/backoffice/refunds")

@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from demo_app import audit, database, guardrail, rag_engine
+from demo_app.crm_adapters import CRMTicketPayload, crm_registry
 
 GEMINI_MODEL_DEFAULT = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_FALLBACK_MODELS = [GEMINI_MODEL_DEFAULT, "gemini-2.0-flash"]
@@ -440,6 +441,118 @@ def _safe_calculate_price(query: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _dispatch_crm_ticket(
+    internal_ticket_id: str,
+    session_id: str,
+    trace_id: str,
+    actor_role: str,
+    customer_id: str,
+    customer_name: str,
+    customer_tier: str,
+    priority: str,
+    category: str,
+    subject: str,
+    summary: str,
+    intent: str,
+    emotion: str,
+    confidence_score: float,
+    fraud_flag: bool,
+    escalation_reason: str,
+    transcript: List[Dict[str, Any]],
+    tags: Optional[List[str]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    tracer: Optional[TraceCollector] = None,
+    audit_action: str = "CRM_TICKET_SYNCED",
+) -> Dict[str, Any]:
+    """Dispatch escalation or HITL approval ticket to active pluggable CRM adapter with graceful fallback."""
+    t_crm = time.perf_counter()
+    adapter = crm_registry.get_active()
+    crm_payload = CRMTicketPayload(
+        internal_ticket_id=internal_ticket_id,
+        session_id=session_id,
+        trace_id=trace_id,
+        customer_id=customer_id,
+        customer_name=customer_name,
+        customer_tier=customer_tier,
+        priority=priority,
+        category=category,
+        subject=audit.mask_pii(subject),
+        summary=audit.mask_pii(summary),
+        intent=intent,
+        emotion=emotion,
+        confidence_score=confidence_score,
+        fraud_flag=fraud_flag,
+        escalation_reason=escalation_reason,
+        transcript=audit.mask_pii(transcript),
+        tags=tags or [],
+        metadata=metadata or {},
+    )
+    try:
+        ref = adapter.create_ticket(crm_payload)
+        crm_sync = ref.model_dump()
+        crm_dur = (time.perf_counter() - t_crm) * 1000
+        if tracer is not None:
+            tracer.add_span(
+                node=f"CRMAdapter:{adapter.provider_name}",
+                parent="EscalationAgent",
+                role=f"CRM Connector ({adapter.display_name})",
+                model=ref.mode.upper(),
+                duration_ms=crm_dur,
+                status="OK",
+                summary=f"{ref.status} -> {ref.external_ticket_id} ({adapter.provider_name})",
+            )
+        audit.record_audit(
+            trace_id=trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action=audit_action,
+            tool_name=f"CRMAdapter:{adapter.provider_name}",
+            input_data={"internal_id": internal_ticket_id, "category": category, "priority": priority},
+            output_data={
+                "provider": ref.provider,
+                "mode": ref.mode,
+                "external_ticket_id": ref.external_ticket_id,
+                "status": ref.status,
+            },
+            decision=ref.status,
+            latency_ms=crm_dur,
+        )
+        return crm_sync
+    except Exception as exc:
+        crm_dur = (time.perf_counter() - t_crm) * 1000
+        if tracer is not None:
+            tracer.add_span(
+                node=f"CRMAdapter:{adapter.provider_name}",
+                parent="EscalationAgent",
+                role=f"CRM Connector ({adapter.display_name})",
+                model="FALLBACK",
+                duration_ms=crm_dur,
+                status="WARN",
+                summary=f"SYNC_FAILED_LOCAL_SAVED ({exc})",
+            )
+        audit.record_audit(
+            trace_id=trace_id,
+            session_id=session_id,
+            actor_id=customer_id,
+            actor_role=actor_role,
+            action="CRM_SYNC_FAILED",
+            tool_name=f"CRMAdapter:{adapter.provider_name}",
+            input_data={"internal_id": internal_ticket_id},
+            output_data={"error": str(exc), "status": "SYNC_FAILED_LOCAL_SAVED"},
+            decision="SYNC_FAILED_LOCAL_SAVED",
+            latency_ms=crm_dur,
+        )
+        return {
+            "provider": adapter.provider_name,
+            "mode": "sandbox",
+            "external_ticket_id": None,
+            "external_url": None,
+            "status": "SYNC_FAILED_LOCAL_SAVED",
+            "raw_payload": {"error": str(exc)},
+        }
+
+
 def _finalize_refund_decision(
     order: Dict[str, Any],
     customer_id: str,
@@ -526,12 +639,47 @@ def _finalize_refund_decision(
             output_data=approval,
             decision="PENDING_APPROVAL",
         )
+        cust_row = database.get_customer(customer_id) or {}
+        crm_sync = _dispatch_crm_ticket(
+            internal_ticket_id=approval_id,
+            session_id=session_id,
+            trace_id=trace_id,
+            actor_role=actor_role,
+            customer_id=customer_id,
+            customer_name=cust_row.get("name", customer_id),
+            customer_tier=tier,
+            priority="HIGH",
+            category="REFUND_HITL",
+            subject=f"[NovaMart HITL] Refund Approval {approval_id} (${amount:.2f} / {order['order_id']})",
+            summary=reason_text,
+            intent="refund_hitl_approval",
+            emotion="neutral",
+            confidence_score=0.95,
+            fraud_flag=False,
+            escalation_reason=f"REFUND_EXCEEDS_THRESHOLD (${amount:.2f} > ${REFUND_AUTO_THRESHOLD:.2f})",
+            transcript=database.get_session_messages(session_id, limit=8),
+            tags=["refund_hitl", f"order_{order['order_id'].lower()}"],
+            metadata={"approval_id": approval_id, "order_id": order["order_id"], "amount": amount},
+            audit_action="CRM_REFUND_TICKET_SYNCED",
+        )
+        database.update_refund_crm_sync(
+            approval_id=approval_id,
+            crm_provider=crm_sync["provider"],
+            crm_external_id=crm_sync.get("external_ticket_id"),
+            crm_external_url=crm_sync.get("external_url"),
+        )
+        approval["crm_provider"] = crm_sync["provider"]
+        approval["crm_external_id"] = crm_sync.get("external_ticket_id")
+        approval["crm_external_url"] = crm_sync.get("external_url")
+        approval["crm_sync"] = crm_sync
+
         decision = {
             "eligible": True,
             "awaiting_reason": False,
             "status": "PENDING_APPROVAL",
             "approval_id": approval_id,
             "approval_status": "PENDING_APPROVAL",
+            "crm_sync": crm_sync,
             "tier": tier,
             "return_window_days": window_days,
             "days_elapsed": order["days_ago"],
@@ -635,6 +783,43 @@ def _create_escalation(
         decision=f"ESCALATED_{priority}",
         latency_ms=dur_ms,
     )
+
+    crm_sync = _dispatch_crm_ticket(
+        internal_ticket_id=ticket_id,
+        session_id=session_id,
+        trace_id=trace_id,
+        actor_role=actor_role,
+        customer_id=customer_id,
+        customer_name=customer["name"] if customer else customer_id,
+        customer_tier=tier,
+        priority=priority,
+        category=category,
+        subject=f"[NovaMart {priority}] {category} ({ticket_id}) — {escalation_reason[:60]}",
+        summary=audit.mask_pii(sanitized_query[:300]),
+        intent=intent,
+        emotion=emotion_info.get("emotion", "neutral"),
+        confidence_score=confidence_score,
+        fraud_flag=bool(fraud_info.get("fraud_flag")),
+        escalation_reason=escalation_reason,
+        transcript=masked_transcript,
+        tags=[category.lower()],
+        tracer=tracer,
+        audit_action="CRM_TICKET_SYNCED",
+    )
+    database.update_ticket_crm_sync(
+        ticket_id=ticket_id,
+        crm_provider=crm_sync["provider"],
+        crm_external_id=crm_sync.get("external_ticket_id"),
+        crm_external_url=crm_sync.get("external_url"),
+        crm_sync_status=crm_sync["status"],
+        crm_payload_json=json.dumps(crm_sync.get("raw_payload", {}), ensure_ascii=False),
+    )
+    ticket["crm_provider"] = crm_sync["provider"]
+    ticket["crm_external_id"] = crm_sync.get("external_ticket_id")
+    ticket["crm_external_url"] = crm_sync.get("external_url")
+    ticket["crm_sync_status"] = crm_sync["status"]
+    ticket["crm_sync"] = crm_sync
+
     return ticket, new_version
 
 

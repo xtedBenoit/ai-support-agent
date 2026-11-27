@@ -25,6 +25,7 @@ pinned: false
 - **Human-in-the-Loop Escalation & Refund Queue (`demo_app/gemini_orchestrator.py`)** : Enriched escalation tickets (intent, detected emotion/anger, fraud flag, confidence score `< 0.65`, PII-masked transcript) + `$100` refund threshold (`AUTO_APPROVED` vs supervisor `PENDING_APPROVAL` RBAC queue).
 - **Anti-Hallucination & Calculated Confidence** : Contextual grounding verification on policy claims & citations + deterministic formula (`0.30*retrieval + 0.30*tools + 0.25*grounding + 0.15*intent`).
 - **Immutable Audit Log & Metrics (`demo_app/audit.py`)** : Append-only SQLite audit trail protected by `BEFORE UPDATE/DELETE` triggers with automatic Credit Card, SSN, Email & Phone masking, plus P50/P95 latency, cost/conv, and resolution metrics.
+- **Pluggable CRM / Ticketing Adapters (`demo_app/crm_adapters/`)** : Provider-agnostic `CRMAdapter` + `CRMRegistry` with **Zendesk Support API v2** (live REST + sandbox mode + bidirectional HMAC-SHA256 webhooks), **Generic Webhook CRM** (Freshdesk / Jira / Custom), and **Local Back-Office**, switchable at runtime via RBAC API.
 - **Automated 300-Case Evaluation & CI Gate (`eval/`, `.github/workflows/eval-ci.yml`)** : 150 FR + 150 EN conversations (including 20% adversarial prompt injections, cross-customer theft, fraud & PII) verified automatically on every push.
 
 ---
