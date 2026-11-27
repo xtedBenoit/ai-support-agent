@@ -153,6 +153,21 @@ def _migrate_refund_approvals(cur: sqlite3.Cursor) -> None:
     )
 
 
+def _migrate_conversation_metrics(cur: sqlite3.Cursor) -> None:
+    """Safely add FinOps token & baseline savings columns to conversation_metrics."""
+    _migrate_table_columns(
+        cur,
+        "conversation_metrics",
+        [
+            ("finops_tier", "TEXT DEFAULT 'TIER_0_ZERO_TOKEN'"),
+            ("prompt_tokens", "INTEGER DEFAULT 0"),
+            ("completion_tokens", "INTEGER DEFAULT 0"),
+            ("cache_hit", "INTEGER DEFAULT 0"),
+            ("naive_baseline_cost_usd", "REAL DEFAULT 0.01245"),
+        ],
+    )
+
+
 def init_db() -> None:
     """Create tables, append-only triggers, safe migrations, and synthetic seed data."""
     conn = _connect()
@@ -311,13 +326,49 @@ def init_db() -> None:
                 grounding_passed INTEGER NOT NULL,
                 total_latency_ms REAL NOT NULL,
                 agent_latencies_json TEXT NOT NULL,
-                estimated_cost_usd REAL NOT NULL
+                estimated_cost_usd REAL NOT NULL,
+                finops_tier TEXT DEFAULT 'TIER_0_ZERO_TOKEN',
+                prompt_tokens INTEGER DEFAULT 0,
+                completion_tokens INTEGER DEFAULT 0,
+                cache_hit INTEGER DEFAULT 0,
+                naive_baseline_cost_usd REAL DEFAULT 0.01245
+            );
+
+            CREATE TABLE IF NOT EXISTS response_cache (
+                cache_key TEXT PRIMARY KEY,
+                language TEXT NOT NULL,
+                normalized_query TEXT NOT NULL,
+                response_text TEXT NOT NULL,
+                citations_json TEXT NOT NULL,
+                retrieval_score REAL NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS finops_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                daily_budget_usd REAL NOT NULL DEFAULT 5.0,
+                monthly_budget_usd REAL NOT NULL DEFAULT 50.0,
+                user_daily_token_cap INTEGER NOT NULL DEFAULT 15000,
+                max_output_tokens INTEGER NOT NULL DEFAULT 450,
+                zero_token_fastpath_enabled INTEGER NOT NULL DEFAULT 1,
+                semantic_cache_enabled INTEGER NOT NULL DEFAULT 1,
+                force_conservation_mode INTEGER NOT NULL DEFAULT 0,
+                updated_by TEXT DEFAULT 'system',
+                updated_at TEXT NOT NULL
             );
             """
         )
 
         _migrate_support_tickets(cur)
         _migrate_refund_approvals(cur)
+        _migrate_conversation_metrics(cur)
+
+        cur.execute(
+            "INSERT OR IGNORE INTO finops_config (id, updated_at) VALUES (1, ?)",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
 
         for c in CUSTOMERS:
             cur.execute(
@@ -1039,6 +1090,11 @@ def record_conversation_metric(
     total_latency_ms: float,
     agent_latencies: Dict[str, float],
     estimated_cost_usd: float,
+    finops_tier: str = "TIER_0_ZERO_TOKEN",
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    cache_hit: bool = False,
+    naive_baseline_cost_usd: float = 0.01245,
 ) -> None:
     now = datetime.now(timezone.utc).isoformat()
     conn = _connect()
@@ -1048,8 +1104,9 @@ def record_conversation_metric(
             INSERT INTO conversation_metrics
             (timestamp, trace_id, session_id, customer_id, language, intent, emotion, fraud_flag,
              confidence_score, autonomous_resolved, escalated, guardrail_intervened, tool_error,
-             grounding_passed, total_latency_ms, agent_latencies_json, estimated_cost_usd)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             grounding_passed, total_latency_ms, agent_latencies_json, estimated_cost_usd,
+             finops_tier, prompt_tokens, completion_tokens, cache_hit, naive_baseline_cost_usd)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 now,
@@ -1069,9 +1126,190 @@ def record_conversation_metric(
                 round(float(total_latency_ms), 2),
                 json.dumps(agent_latencies),
                 round(float(estimated_cost_usd), 6),
+                finops_tier,
+                int(prompt_tokens),
+                int(completion_tokens),
+                1 if cache_hit else 0,
+                round(float(naive_baseline_cost_usd), 6),
             ),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+# ── FinOps Persistence (Budgets, Quotas & Semantic Policy Cache) ─────────────
+
+def get_finops_config() -> Dict[str, Any]:
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT * FROM finops_config WHERE id = 1").fetchone()
+        if not row:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.execute("INSERT OR IGNORE INTO finops_config (id, updated_at) VALUES (1, ?)", (now_iso,))
+            conn.commit()
+            row = conn.execute("SELECT * FROM finops_config WHERE id = 1").fetchone()
+        cfg = dict(row)
+        cfg["zero_token_fastpath_enabled"] = bool(cfg.get("zero_token_fastpath_enabled", 1))
+        cfg["semantic_cache_enabled"] = bool(cfg.get("semantic_cache_enabled", 1))
+        cfg["force_conservation_mode"] = bool(cfg.get("force_conservation_mode", 0))
+        return cfg
+    finally:
+        conn.close()
+
+
+def update_finops_config(updates: Dict[str, Any], updated_by: str) -> Dict[str, Any]:
+    allowed = {
+        "daily_budget_usd",
+        "monthly_budget_usd",
+        "user_daily_token_cap",
+        "max_output_tokens",
+        "zero_token_fastpath_enabled",
+        "semantic_cache_enabled",
+        "force_conservation_mode",
+    }
+    clean: Dict[str, Any] = {}
+    for k, v in updates.items():
+        if k not in allowed or v is None:
+            continue
+        if isinstance(v, bool):
+            clean[k] = 1 if v else 0
+        else:
+            clean[k] = v
+
+    if clean:
+        clean["updated_by"] = updated_by
+        clean["updated_at"] = datetime.now(timezone.utc).isoformat()
+        set_clause = ", ".join(f"{col} = ?" for col in clean)
+        params = list(clean.values())
+        conn = _connect()
+        try:
+            conn.execute(f"UPDATE finops_config SET {set_clause} WHERE id = 1", params)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_finops_config()
+
+
+def get_cached_policy_response(cache_key: str) -> Optional[Dict[str, Any]]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM response_cache WHERE cache_key = ? AND expires_at > ?",
+            (cache_key, now_iso),
+        ).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE response_cache SET hit_count = hit_count + 1 WHERE cache_key = ?",
+            (cache_key,),
+        )
+        conn.commit()
+        item = dict(row)
+        item["hit_count"] = int(item["hit_count"]) + 1
+        item["citations"] = json.loads(item["citations_json"])
+        return item
+    finally:
+        conn.close()
+
+
+def save_cached_policy_response(
+    cache_key: str,
+    language: str,
+    normalized_query: str,
+    response_text: str,
+    citations: List[str],
+    retrieval_score: float,
+    ttl_hours: int = 24,
+) -> None:
+    now = datetime.now(timezone.utc)
+    expires_at = (now + timedelta(hours=ttl_hours)).isoformat()
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO response_cache
+            (cache_key, language, normalized_query, response_text, citations_json,
+             retrieval_score, hit_count, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                response_text = excluded.response_text,
+                citations_json = excluded.citations_json,
+                retrieval_score = excluded.retrieval_score,
+                expires_at = excluded.expires_at
+            """,
+            (
+                cache_key,
+                language,
+                normalized_query,
+                response_text,
+                json.dumps(citations),
+                round(float(retrieval_score), 3),
+                now.isoformat(),
+                expires_at,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def clear_response_cache() -> int:
+    conn = _connect()
+    try:
+        cur = conn.execute("DELETE FROM response_cache")
+        conn.commit()
+        return int(cur.rowcount)
+    finally:
+        conn.close()
+
+
+def get_spend_and_token_usage(customer_id: Optional[str] = None) -> Dict[str, Any]:
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    month_prefix = datetime.now(timezone.utc).strftime("%Y-%m")
+    conn = _connect()
+    try:
+        daily_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
+                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens
+            FROM conversation_metrics
+            WHERE timestamp LIKE ?
+            """,
+            (f"{today_prefix}%",),
+        ).fetchone()
+        monthly_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
+                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens
+            FROM conversation_metrics
+            WHERE timestamp LIKE ?
+            """,
+            (f"{month_prefix}%",),
+        ).fetchone()
+
+        user_tokens = 0
+        if customer_id:
+            u_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens
+                FROM conversation_metrics
+                WHERE customer_id = ? AND timestamp LIKE ?
+                """,
+                (customer_id, f"{today_prefix}%"),
+            ).fetchone()
+            user_tokens = int(u_row["tokens"] or 0)
+
+        cache_count = conn.execute("SELECT COUNT(*) AS c FROM response_cache").fetchone()["c"]
+        return {
+            "daily_spend_usd": round(float(daily_row["spend"] or 0.0), 6),
+            "daily_tokens": int(daily_row["tokens"] or 0),
+            "monthly_spend_usd": round(float(monthly_row["spend"] or 0.0), 6),
+            "monthly_tokens": int(monthly_row["tokens"] or 0),
+            "user_today_tokens": user_tokens,
+            "cache_entries_count": int(cache_count),
+        }
     finally:
         conn.close()
 
@@ -1173,5 +1411,57 @@ def get_metrics_summary(eval_report_path: Optional[Path] = None) -> Dict[str, An
             summary["judge_avg_score"] = eval_data.get("judge_avg_score")
         except Exception:
             pass
+
+    cfg = get_finops_config()
+    spend = get_spend_and_token_usage()
+    tier_breakdown: Dict[str, int] = {}
+    prompt_toks = 0
+    comp_toks = 0
+    cache_hits = 0
+    zero_tok_convs = 0
+    naive_total = 0.0
+    for r in rows:
+        t_name = r.get("finops_tier") or "TIER_0_ZERO_TOKEN"
+        tier_breakdown[t_name] = tier_breakdown.get(t_name, 0) + 1
+        p_t = int(r.get("prompt_tokens") or 0)
+        c_t = int(r.get("completion_tokens") or 0)
+        prompt_toks += p_t
+        comp_toks += c_t
+        if int(r.get("cache_hit") or 0) == 1:
+            cache_hits += 1
+        if p_t == 0 and c_t == 0:
+            zero_tok_convs += 1
+        naive_total += float(r.get("naive_baseline_cost_usd") or 0.01245)
+
+    real_cost = summary["total_cost_usd"]
+    savings_usd = round(max(0.0, naive_total - real_cost), 6)
+    savings_pct = round(100.0 * savings_usd / naive_total, 1) if naive_total > 0 else 0.0
+    monthly_cap = max(float(cfg["monthly_budget_usd"]), 0.0001)
+    conservation_active = bool(
+        cfg["force_conservation_mode"]
+        or spend["monthly_spend_usd"] >= cfg["monthly_budget_usd"]
+        or spend["daily_spend_usd"] >= cfg["daily_budget_usd"]
+    )
+
+    summary["finops"] = {
+        "zero_token_resolution_rate": round(100.0 * zero_tok_convs / total, 1) if total > 0 else 100.0,
+        "cache_hit_rate": round(100.0 * cache_hits / total, 1) if total > 0 else 0.0,
+        "total_prompt_tokens": prompt_toks,
+        "total_completion_tokens": comp_toks,
+        "total_tokens": prompt_toks + comp_toks,
+        "total_cost_usd": real_cost,
+        "naive_baseline_total_usd": round(naive_total, 6),
+        "total_savings_usd": savings_usd,
+        "savings_percent": savings_pct,
+        "daily_spend_usd": spend["daily_spend_usd"],
+        "monthly_spend_usd": spend["monthly_spend_usd"],
+        "daily_budget_usd": cfg["daily_budget_usd"],
+        "monthly_budget_usd": cfg["monthly_budget_usd"],
+        "budget_utilization_pct": round(min(100.0, 100.0 * spend["monthly_spend_usd"] / monthly_cap), 2),
+        "conservation_mode_active": conservation_active,
+        "tier_breakdown": tier_breakdown,
+        "cache_entries_count": spend["cache_entries_count"],
+        "config": cfg,
+    }
 
     return summary

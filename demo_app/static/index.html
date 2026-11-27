@@ -478,6 +478,89 @@
 
     <div id="kpiGrid" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3"></div>
 
+    <!-- FinOps Cost-Control & Zero-Waste Token Panel -->
+    <div id="finopsPanel" class="glass rounded-xl p-4 space-y-4 border border-emerald-500/20">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+            💰 FinOps — Contrôle des Coûts IA &amp; Zéro-Gaspillage Tokens
+          </h3>
+          <p class="text-[11px] text-slate-400">
+            Routage 3 tiers : Tier 0 déterministe ($0) → Tier 1 Cache sémantique ($0) → Tier 2 LLM Éco borné avec coupe-circuit budgétaire.
+          </p>
+        </div>
+        <span id="finopsModeBadge" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
+          Mode Optimal
+        </span>
+      </div>
+
+      <div id="finopsKpiGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"></div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Budget & Conservation Controls (Supervisor / Admin) -->
+        <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h4 class="text-xs font-semibold text-slate-200">🛡️ Plafonds &amp; Coupe-Circuit (Superviseur / Admin)</h4>
+            <button onclick="clearFinopsCache()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-amber-300 transition">
+              🧹 Vider le cache FAQ
+            </button>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-xs">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Budget Jour ($)</label>
+              <input id="finBudgetDaily" type="number" step="0.5" min="0" value="5" class="w-full px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Budget Mois ($)</label>
+              <input id="finBudgetMonthly" type="number" step="1" min="0" value="50" class="w-full px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Quota / Client (tok/j)</label>
+              <input id="finUserTokenCap" type="number" step="500" min="0" value="15000" class="w-full px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100 text-xs" />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input id="finZeroTokenEnabled" type="checkbox" checked class="accent-emerald-500" />
+              <span>Tier 0 Zéro-Token</span>
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input id="finCacheEnabled" type="checkbox" checked class="accent-emerald-500" />
+              <span>Cache Sémantique FAQ</span>
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer text-amber-300">
+              <input id="finForceConservation" type="checkbox" class="accent-amber-500" />
+              <span>Forcer Mode Éco Strict ($0)</span>
+            </label>
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <span id="finopsAdminStatus" class="text-[11px] text-slate-400">Connectez-vous en Superviseur/Admin (onglet Back-Office) pour modifier.</span>
+            <button onclick="applyFinopsConfig()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shrink-0">
+              Appliquer
+            </button>
+          </div>
+        </div>
+
+        <!-- Enterprise Volume ROI Simulator (USD & FCFA) -->
+        <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h4 class="text-xs font-semibold text-slate-200">📈 Simulateur ROI Entreprise (USD &amp; FCFA)</h4>
+            <span id="simTicketLabel" class="px-2 py-0.5 rounded bg-indigo-950 border border-indigo-500/40 text-indigo-300 text-[11px] font-mono">
+              20 000 tickets / mois
+            </span>
+          </div>
+          <input id="simTicketSlider" type="range" min="1000" max="100000" step="1000" value="20000" oninput="updateRoiSimulator()" class="w-full accent-emerald-500 cursor-pointer" />
+          <div class="flex justify-between text-[10px] text-slate-500 font-mono">
+            <span>1 000</span>
+            <span>25 000</span>
+            <span>50 000</span>
+            <span>100 000 tickets/mois</span>
+          </div>
+          <div id="simResultGrid" class="grid grid-cols-3 gap-2 text-xs"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
       <div class="glass rounded-xl p-4">
         <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-3">
@@ -822,6 +905,17 @@
               if (parsed.security_event) pills.push(`🛡️ ${parsed.security_event}`);
               if (parsed.refund_approval) pills.push(`Remboursement: ${parsed.refund_approval.status}`);
               if (parsed.escalation_ticket) pills.push(`Ticket: ${parsed.escalation_ticket.ticket_id} (${parsed.escalation_ticket.priority})`);
+              if (parsed.finops) {
+                const f = parsed.finops;
+                if (f.tier === 'TIER_0_ZERO_TOKEN' || f.tier === 'TIER_0_BUDGET_GUARD') {
+                  const tag = f.tier === 'TIER_0_BUDGET_GUARD' ? 'BUDGET_GUARD' : 'TIER_0';
+                  pills.push(`💚 FinOps: ${tag} • $0.00`);
+                } else if (f.tier === 'TIER_1_CACHE_HIT' || f.cache_hit) {
+                  pills.push(`⚡ FinOps: CACHE_HIT • $0.00`);
+                } else {
+                  pills.push(`🪙 FinOps: ${f.total_tokens || 0} tok • $${Number(f.cost_usd || 0).toFixed(5)}`);
+                }
+              }
 
               if (pills.length) {
                 const pillHtml = pills.map(p => `<span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300 font-mono">${escapeHtml(p)}</span>`).join(' ');
@@ -1275,6 +1369,150 @@
             Statut CI : <strong class="${rep.ci_passed ? 'text-emerald-400' : 'text-rose-400'}">${rep.ci_passed ? 'PASSED' : 'FAILED'}</strong>
             &bull; Généré le <code>${escapeHtml(rep.timestamp || '')}</code>
           </div>`;
+      }
+
+      renderFinopsPanel(m.finops || {});
+    }
+
+    let _latestFinopsState = {};
+
+    function renderFinopsPanel(fin) {
+      _latestFinopsState = fin || {};
+      const finGrid = document.getElementById('finopsKpiGrid');
+      const modeBadge = document.getElementById('finopsModeBadge');
+      if (!finGrid) return;
+
+      const conserv = Boolean(fin.conservation_mode_active);
+      if (modeBadge) {
+        modeBadge.textContent = conserv ? '🛡️ Mode Éco Strict Actif ($0 LLM)' : '✅ Mode 3-Tiers Optimal';
+        modeBadge.className = conserv
+          ? 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-950/70 border border-amber-500/40 text-amber-300'
+          : 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-950/70 border border-emerald-500/40 text-emerald-300';
+      }
+
+      const finCards = [
+        ['Résolution Zéro-Token', `${fin.zero_token_resolution_rate ?? 0}%`, 'text-emerald-400'],
+        ['Taux Cache Hit FAQ', `${fin.cache_hit_rate ?? 0}%`, 'text-cyan-300'],
+        ['Tokens Consommés', Number(fin.total_tokens || 0).toLocaleString('fr-FR'), 'text-slate-200'],
+        ['Coût Réel / Budget Mois', `$${Number(fin.monthly_spend_usd || 0).toFixed(4)} / $${Number(fin.monthly_budget_usd || 50).toFixed(0)}`, 'text-indigo-300'],
+        ['Économies vs Tout-LLM', `$${Number(fin.total_savings_usd || 0).toFixed(4)} (${fin.savings_percent ?? 0}%)`, 'text-emerald-300'],
+        ['Entrées Cache FAQ', fin.cache_entries_count ?? 0, 'text-amber-300'],
+      ];
+      finGrid.innerHTML = finCards.map(([label, val, cls]) => `
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+          <div class="text-[10px] text-slate-400 uppercase tracking-wider">${escapeHtml(label)}</div>
+          <div class="text-sm font-bold mt-1 font-mono ${cls}">${escapeHtml(val)}</div>
+        </div>`).join('');
+
+      const cfg = fin.config || {};
+      if (document.getElementById('finBudgetDaily')) document.getElementById('finBudgetDaily').value = cfg.daily_budget_usd ?? 5;
+      if (document.getElementById('finBudgetMonthly')) document.getElementById('finBudgetMonthly').value = cfg.monthly_budget_usd ?? 50;
+      if (document.getElementById('finUserTokenCap')) document.getElementById('finUserTokenCap').value = cfg.user_daily_token_cap ?? 15000;
+      if (document.getElementById('finZeroTokenEnabled')) document.getElementById('finZeroTokenEnabled').checked = cfg.zero_token_fastpath_enabled !== false;
+      if (document.getElementById('finCacheEnabled')) document.getElementById('finCacheEnabled').checked = cfg.semantic_cache_enabled !== false;
+      if (document.getElementById('finForceConservation')) document.getElementById('finForceConservation').checked = Boolean(cfg.force_conservation_mode);
+
+      updateRoiSimulator();
+    }
+
+    function updateRoiSimulator() {
+      const slider = document.getElementById('simTicketSlider');
+      const label = document.getElementById('simTicketLabel');
+      const grid = document.getElementById('simResultGrid');
+      if (!slider || !grid) return;
+
+      const tickets = Number(slider.value || 20000);
+      if (label) label.textContent = `${tickets.toLocaleString('fr-FR')} tickets / mois`;
+
+      const FCFA_RATE = 600;
+      const humanCostUsd = tickets * 4.50;
+      const naiveLlmUsd = tickets * 0.01245;
+
+      // Estimate per-ticket cost from live FinOps telemetry if available, else realistic 80% zero-token + cache target
+      const fin = _latestFinopsState || {};
+      const liveConvs = Object.values(fin.tier_breakdown || {}).reduce((a, b) => a + Number(b || 0), 0);
+      const effectiveCostPerTicket = liveConvs > 0
+        ? (Number(fin.total_cost_usd || 0) / liveConvs)
+        : 0.00018;
+      const finopsUsd = tickets * effectiveCostPerTicket;
+      const savingsVsNaiveUsd = Math.max(0, naiveLlmUsd - finopsUsd);
+      const savingsPct = naiveLlmUsd > 0 ? Math.round((savingsVsNaiveUsd / naiveLlmUsd) * 1000) / 10 : 0;
+
+      const fmtUsd = (v) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const fmtFcfa = (v) => `${Math.round(v * FCFA_RATE).toLocaleString('fr-FR')} FCFA`;
+
+      grid.innerHTML = `
+        <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+          <div class="text-[10px] text-slate-400">Support Humain (100%)</div>
+          <div class="text-rose-300 font-bold font-mono mt-0.5">${fmtUsd(humanCostUsd)}</div>
+          <div class="text-[10px] text-slate-400 font-mono">${fmtFcfa(humanCostUsd)}</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+          <div class="text-[10px] text-slate-400">IA Tout-LLM (Naïf)</div>
+          <div class="text-amber-300 font-bold font-mono mt-0.5">${fmtUsd(naiveLlmUsd)}</div>
+          <div class="text-[10px] text-slate-400 font-mono">${fmtFcfa(naiveLlmUsd)}</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-emerald-950/50 border border-emerald-500/40">
+          <div class="text-[10px] text-emerald-300">Support Agent FinOps (-${savingsPct}%)</div>
+          <div class="text-emerald-300 font-bold font-mono mt-0.5">${fmtUsd(finopsUsd)}</div>
+          <div class="text-[10px] text-emerald-400 font-mono">${fmtFcfa(finopsUsd)}</div>
+        </div>`;
+    }
+
+    async function applyFinopsConfig() {
+      const statusEl = document.getElementById('finopsAdminStatus');
+      const token = (typeof staffJwt !== 'undefined' && staffJwt) ? staffJwt : null;
+      if (!token) {
+        if (statusEl) statusEl.textContent = '⚠️ Connectez-vous en Superviseur/Admin dans Back-Office pour appliquer.';
+        return;
+      }
+      const payload = {
+        daily_budget_usd: Number(document.getElementById('finBudgetDaily').value),
+        monthly_budget_usd: Number(document.getElementById('finBudgetMonthly').value),
+        user_daily_token_cap: Number(document.getElementById('finUserTokenCap').value),
+        zero_token_fastpath_enabled: document.getElementById('finZeroTokenEnabled').checked,
+        semantic_cache_enabled: document.getElementById('finCacheEnabled').checked,
+        force_conservation_mode: document.getElementById('finForceConservation').checked,
+      };
+      try {
+        const res = await fetch('/api/backoffice/finops/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (statusEl) statusEl.textContent = `❌ ${data.detail || 'Refusé (Superviseur/Admin requis)'}`;
+          return;
+        }
+        if (statusEl) statusEl.textContent = '✅ Plafonds FinOps mis à jour en temps réel.';
+        await loadMetrics();
+      } catch (e) {
+        if (statusEl) statusEl.textContent = `❌ Erreur réseau : ${e.message}`;
+      }
+    }
+
+    async function clearFinopsCache() {
+      const statusEl = document.getElementById('finopsAdminStatus');
+      const token = (typeof staffJwt !== 'undefined' && staffJwt) ? staffJwt : null;
+      if (!token) {
+        if (statusEl) statusEl.textContent = '⚠️ Connectez-vous en Superviseur/Admin dans Back-Office pour vider le cache.';
+        return;
+      }
+      try {
+        const res = await fetch('/api/backoffice/finops/cache/clear', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (statusEl) statusEl.textContent = `❌ ${data.detail || 'Refusé'}`;
+          return;
+        }
+        if (statusEl) statusEl.textContent = `🧹 Cache vidé (${data.deleted_entries || 0} entrées supprimées).`;
+        await loadMetrics();
+      } catch (e) {
+        if (statusEl) statusEl.textContent = `❌ Erreur réseau : ${e.message}`;
       }
     }
 

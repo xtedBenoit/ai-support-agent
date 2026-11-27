@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-from demo_app import audit, auth, database, gemini_orchestrator, webhooks  # noqa: E402
+from demo_app import audit, auth, database, finops, gemini_orchestrator, webhooks  # noqa: E402
 from demo_app.crm_adapters import crm_registry  # noqa: E402
 
 # ── Rate Limiter (protects public Gemini API quota) ──────────────────────────
@@ -118,6 +118,16 @@ class RefundDecisionRequest(BaseModel):
 
 class CRMConfigRequest(BaseModel):
     provider: str = Field(..., min_length=2, max_length=64)
+
+
+class FinOpsConfigUpdate(BaseModel):
+    daily_budget_usd: Optional[float] = Field(default=None, ge=0.0, le=100000.0)
+    monthly_budget_usd: Optional[float] = Field(default=None, ge=0.0, le=1000000.0)
+    user_daily_token_cap: Optional[int] = Field(default=None, ge=0, le=10000000)
+    max_output_tokens: Optional[int] = Field(default=None, ge=64, le=4096)
+    zero_token_fastpath_enabled: Optional[bool] = None
+    semantic_cache_enabled: Optional[bool] = None
+    force_conservation_mode: Optional[bool] = None
 
 
 # ── Public & Auth Endpoints ──────────────────────────────────────────────────
@@ -300,6 +310,7 @@ async def chat_stream(
                         "workflow_state": data.get("workflow_state"),
                         "confidence": data.get("confidence"),
                         "grounding": data.get("grounding"),
+                        "finops": data.get("finops"),
                         "language": data.get("language"),
                         "intent": data.get("intent"),
                         "emotion": data.get("emotion"),
@@ -536,7 +547,61 @@ def backoffice_list_audit(
     return {"audit_logs": entries, "viewer": current_user["sub"], "role": current_user["role"]}
 
 
-# ── Observability & Metrics ──────────────────────────────────────────────────
+# ── Observability, Metrics & FinOps Controls ─────────────────────────────────
+
+@app.get("/api/backoffice/finops")
+def backoffice_finops_status(
+    current_user: Dict[str, Any] = Depends(auth.require_roles("agent", "supervisor", "admin")),
+) -> dict:
+    return {
+        **finops.get_finops_dashboard_data(),
+        "metrics": database.get_metrics_summary(eval_report_path=BASE_DIR / "eval" / "latest_report.json").get("finops"),
+        "viewer": current_user["sub"],
+    }
+
+
+@app.post("/api/backoffice/finops/config")
+def backoffice_update_finops_config(
+    payload: FinOpsConfigUpdate,
+    current_user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> dict:
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    updated_cfg = database.update_finops_config(updates, updated_by=current_user["sub"])
+    audit.record_audit(
+        trace_id="finops-config",
+        session_id="backoffice",
+        actor_id=current_user["sub"],
+        actor_role=current_user["role"],
+        action="FINOPS_CONFIG_UPDATED",
+        tool_name="FinOpsEngine",
+        input_data=updates,
+        output_data=updated_cfg,
+        decision="CONFIG_UPDATED",
+    )
+    return {
+        "config": updated_cfg,
+        **finops.get_finops_dashboard_data(),
+    }
+
+
+@app.post("/api/backoffice/finops/cache/clear")
+def backoffice_clear_finops_cache(
+    current_user: Dict[str, Any] = Depends(auth.require_roles("supervisor", "admin")),
+) -> dict:
+    cleared = database.clear_response_cache()
+    audit.record_audit(
+        trace_id="finops-cache",
+        session_id="backoffice",
+        actor_id=current_user["sub"],
+        actor_role=current_user["role"],
+        action="FINOPS_CACHE_CLEARED",
+        tool_name="FinOpsCache",
+        input_data={"requested_by": current_user["sub"]},
+        output_data={"cleared_entries": cleared},
+        decision="CLEARED",
+    )
+    return {"cleared_entries": cleared}
+
 
 @app.get("/api/metrics")
 def get_metrics() -> dict:

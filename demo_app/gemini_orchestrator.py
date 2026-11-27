@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
-from demo_app import audit, database, guardrail, rag_engine
+from demo_app import audit, database, finops, guardrail, rag_engine
 from demo_app.crm_adapters import CRMTicketPayload, crm_registry
 
 GEMINI_MODEL_DEFAULT = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -100,21 +100,50 @@ def _status_msg(lang: str, fr_text: str, en_text: str) -> str:
     return fr_text if lang == "fr" else en_text
 
 
-def _call_gemini(
+def _build_finops_summary(
+    tier: str,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    cost_usd: float = 0.0,
+    cache_hit: bool = False,
+    budget_guard_reason: str = "WITHIN_BUDGET",
+) -> Dict[str, Any]:
+    """Build per-conversation FinOps cost & token telemetry payload."""
+    baseline = finops.NAIVE_ALL_LLM_COST_PER_CONV_USD
+    return {
+        "tier": tier,
+        "cache_hit": cache_hit,
+        "prompt_tokens": int(prompt_tokens),
+        "completion_tokens": int(completion_tokens),
+        "total_tokens": int(prompt_tokens + completion_tokens),
+        "cost_usd": round(float(cost_usd), 6),
+        "naive_baseline_usd": baseline,
+        "saved_usd": round(max(0.0, baseline - float(cost_usd)), 6),
+        "budget_guard_reason": budget_guard_reason,
+    }
+
+
+def _call_gemini_with_usage(
     system_prompt: str,
     user_prompt: str,
     temperature: float,
     api_key: Optional[str] = None,
     json_mode: bool = False,
-) -> Optional[str]:
-    """Call Google Gemini REST API with automatic model fallback."""
+    max_output_tokens: int = 450,
+) -> Tuple[Optional[str], Dict[str, Any]]:
+    """Call Google Gemini REST API with `maxOutputTokens` cap and real token usage tracking."""
+    empty_usage: Dict[str, Any] = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "model": GEMINI_MODEL_DEFAULT,
+    }
     key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     if not key:
-        return None
+        return None, empty_usage
 
     gen_config: Dict[str, Any] = {
         "temperature": temperature,
-        "maxOutputTokens": 1024,
+        "maxOutputTokens": int(max_output_tokens),
     }
     if json_mode:
         gen_config["responseMimeType"] = "application/json"
@@ -143,10 +172,41 @@ def _call_gemini(
                 parts = candidates[0].get("content", {}).get("parts", [])
                 text = "".join(p.get("text", "") for p in parts).strip()
                 if text:
-                    return text
+                    usage_meta = data.get("usageMetadata") or {}
+                    p_tok = int(
+                        usage_meta.get("promptTokenCount")
+                        or max(1, (len(system_prompt) + len(user_prompt)) // 4)
+                    )
+                    c_tok = int(
+                        usage_meta.get("candidatesTokenCount")
+                        or max(1, len(text) // 4)
+                    )
+                    return text, {
+                        "prompt_tokens": p_tok,
+                        "completion_tokens": c_tok,
+                        "model": model_name,
+                    }
         except Exception:
             continue
-    return None
+    return None, empty_usage
+
+
+def _call_gemini(
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    api_key: Optional[str] = None,
+    json_mode: bool = False,
+) -> Optional[str]:
+    """Call Google Gemini REST API with automatic model fallback."""
+    text, _ = _call_gemini_with_usage(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        api_key=api_key,
+        json_mode=json_mode,
+    )
+    return text
 
 
 # ── Signal Detectors (Emotion, Fraud, Return Reason, Memory, Grounding, Confidence) ──
@@ -842,7 +902,13 @@ def run_multi_agent_pipeline(
     effective_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     active_mode = "GEMINI_LIVE" if effective_key else "DEMO_FALLBACK"
     model_label = f"gemini ({GEMINI_MODEL_DEFAULT})" if effective_key else "deterministic-demo"
-    gemini_calls = 0
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    total_llm_cost = 0.0
+    finops_tier = "TIER_0_ZERO_TOKEN"
+    cache_hit = False
+    budget_guard_reason = "WITHIN_BUDGET"
+    cfg_finops = database.get_finops_config()
 
     prelim_lang = guardrail.detect_language(query)
     _emit(
@@ -903,7 +969,12 @@ def run_multi_agent_pipeline(
             grounding_passed=True,
             total_latency_ms=trace_out["total_duration_ms"],
             agent_latencies={s["node"]: s["duration_ms"] for s in tracer.spans},
-            estimated_cost_usd=0.00001,
+            estimated_cost_usd=0.0,
+            finops_tier="TIER_0_ZERO_TOKEN",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cache_hit=False,
+            naive_baseline_cost_usd=finops.NAIVE_ALL_LLM_COST_PER_CONV_USD,
         )
         return {
             "session_id": session_id,
@@ -917,6 +988,7 @@ def run_multi_agent_pipeline(
             "grounding": {"grounded": True, "score": 1.0},
             "security_event": g_res["category"],
             "guardrail": g_res,
+            "finops": _build_finops_summary("TIER_0_ZERO_TOKEN"),
             "response": g_res["safe_response"],
             "workflow_state": {"session_id": session_id, "blocked": True, "version": 0},
             "trace": trace_out,
@@ -977,7 +1049,12 @@ def run_multi_agent_pipeline(
             grounding_passed=True,
             total_latency_ms=trace_out["total_duration_ms"],
             agent_latencies={s["node"]: s["duration_ms"] for s in tracer.spans},
-            estimated_cost_usd=0.00001,
+            estimated_cost_usd=0.0,
+            finops_tier="TIER_0_ZERO_TOKEN",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cache_hit=False,
+            naive_baseline_cost_usd=finops.NAIVE_ALL_LLM_COST_PER_CONV_USD,
         )
         return {
             "session_id": session_id,
@@ -991,6 +1068,7 @@ def run_multi_agent_pipeline(
             "grounding": {"grounded": True, "score": 1.0},
             "security_event": "CROSS_CUSTOMER_ACCESS_DENIED",
             "guardrail": g_res,
+            "finops": _build_finops_summary("TIER_0_ZERO_TOKEN"),
             "response": denial_msg,
             "workflow_state": {"session_id": session_id, "blocked": True, "version": 0},
             "trace": trace_out,
@@ -1017,54 +1095,75 @@ def run_multi_agent_pipeline(
     emotion_info = detect_emotion(sanitized_query)
     fraud_info = detect_fraud(sanitized_query)
 
-    orch_plan = None
-    if effective_key:
-        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:200]}" for m in history)
-        pending_note = ""
-        if existing_state.get("refund_agent", {}).get("awaiting_reason"):
-            pending_note = (
-                f"\nIMPORTANT: Previous turn confirmed return eligibility for order "
-                f"{existing_state['refund_agent'].get('order_id')} and asked for a return reason. "
-                f"If the customer gives any reason (even 'changed mind'), route with "
-                f"intent 'return_reason_confirmation' to ['RefundAgent', 'CommunicationAgent']."
-            )
+    # Tier 0 Zero-Token Fast-Path runs deterministic heuristic router first;
+    # LLM router is called ONLY when fast-path is disabled or query is long & ambiguous.
+    heuristic_plan = _heuristic_route(sanitized_query, existing_state)
+    ambiguous_query = (heuristic_plan["intent"] == "out_of_scope" and len(sanitized_query) > 45)
+    should_call_router_llm = bool(effective_key) and (
+        (not cfg_finops["zero_token_fastpath_enabled"]) or ambiguous_query
+    )
 
-        orch_raw = _call_gemini(
-            system_prompt=(
-                "You are SupportAgent-Orchestrator (temp=0.0). Classify the customer request and output STRICT JSON:\n"
-                '{"intent": "small_talk_greeting|out_of_scope|human_escalation|return_refund_request|return_reason_confirmation|order_status_inquiry|policy_inquiry|price_calculation", '
-                '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "EscalationAgent"?, "Calculator"?, "CommunicationAgent"], '
-                '"order_id": "ORD-XXXXX" or null}\n'
-                "Rules:\n"
-                "1. Greetings, gratitude, small talk ('hello', 'bonjour', 'merci', 'I love you') -> intent 'small_talk_greeting', route ['CommunicationAgent'] ONLY.\n"
-                "2. Unrelated off-topic messages -> intent 'out_of_scope', route ['CommunicationAgent'] ONLY.\n"
-                "3. Requests for human agent, damaged/lost items, anger, fraud -> 'human_escalation', include 'EscalationAgent'.\n"
-                "4. Return/refund requests -> InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
-                "5. Follow-up providing return reason -> intent 'return_reason_confirmation', ['RefundAgent', 'CommunicationAgent'].\n"
-                "6. Order lookups -> InventoryAgent -> CommunicationAgent.\n"
-                "7. Policy/warranty/shipping/tier questions -> PolicyAgent -> CommunicationAgent.\n"
-                "8. Price/discount calculations -> Calculator -> CommunicationAgent.\n"
-                "Always end with CommunicationAgent." + pending_note
-            ),
-            user_prompt=(
-                f"Recent conversation:\n{history_text or '(none)'}\n\n"
-                f"Customer message [JWT sub={customer_id}, lang={lang}]: {sanitized_query}"
-            ),
-            temperature=0.0,
-            api_key=effective_key,
-            json_mode=True,
-        )
-        if orch_raw:
-            gemini_calls += 1
-            try:
-                parsed = json.loads(orch_raw)
-                if isinstance(parsed.get("route"), list) and parsed["route"]:
-                    orch_plan = parsed
-            except json.JSONDecodeError:
-                orch_plan = None
+    orch_plan = None
+    if should_call_router_llm:
+        router_budget = finops.check_llm_budget(customer_id)
+        if not router_budget["allowed"]:
+            budget_guard_reason = router_budget["reason"]
+            finops_tier = "TIER_0_BUDGET_GUARD"
+        else:
+            history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:200]}" for m in history)
+            pending_note = ""
+            if existing_state.get("refund_agent", {}).get("awaiting_reason"):
+                pending_note = (
+                    f"\nIMPORTANT: Previous turn confirmed return eligibility for order "
+                    f"{existing_state['refund_agent'].get('order_id')} and asked for a return reason. "
+                    f"If the customer gives any reason (even 'changed mind'), route with "
+                    f"intent 'return_reason_confirmation' to ['RefundAgent', 'CommunicationAgent']."
+                )
+
+            orch_raw, orch_usage = _call_gemini_with_usage(
+                system_prompt=(
+                    "You are SupportAgent-Orchestrator (temp=0.0). Classify the customer request and output STRICT JSON:\n"
+                    '{"intent": "small_talk_greeting|out_of_scope|human_escalation|return_refund_request|return_reason_confirmation|order_status_inquiry|policy_inquiry|price_calculation", '
+                    '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "EscalationAgent"?, "Calculator"?, "CommunicationAgent"], '
+                    '"order_id": "ORD-XXXXX" or null}\n'
+                    "Rules:\n"
+                    "1. Greetings, gratitude, small talk ('hello', 'bonjour', 'merci', 'I love you') -> intent 'small_talk_greeting', route ['CommunicationAgent'] ONLY.\n"
+                    "2. Unrelated off-topic messages -> intent 'out_of_scope', route ['CommunicationAgent'] ONLY.\n"
+                    "3. Requests for human agent, damaged/lost items, anger, fraud -> 'human_escalation', include 'EscalationAgent'.\n"
+                    "4. Return/refund requests -> InventoryAgent -> RefundAgent -> CommunicationAgent.\n"
+                    "5. Follow-up providing return reason -> intent 'return_reason_confirmation', ['RefundAgent', 'CommunicationAgent'].\n"
+                    "6. Order lookups -> InventoryAgent -> CommunicationAgent.\n"
+                    "7. Policy/warranty/shipping/tier questions -> PolicyAgent -> CommunicationAgent.\n"
+                    "8. Price/discount calculations -> Calculator -> CommunicationAgent.\n"
+                    "Always end with CommunicationAgent." + pending_note
+                ),
+                user_prompt=(
+                    f"Recent conversation:\n{history_text or '(none)'}\n\n"
+                    f"Customer message [JWT sub={customer_id}, lang={lang}]: {sanitized_query}"
+                ),
+                temperature=0.0,
+                api_key=effective_key,
+                json_mode=True,
+                max_output_tokens=min(256, router_budget["max_output_tokens"]),
+            )
+            if orch_raw:
+                total_prompt_tokens += int(orch_usage["prompt_tokens"])
+                total_completion_tokens += int(orch_usage["completion_tokens"])
+                total_llm_cost += finops.calculate_token_cost_usd(
+                    orch_usage["model"],
+                    int(orch_usage["prompt_tokens"]),
+                    int(orch_usage["completion_tokens"]),
+                )
+                finops_tier = "TIER_2_ECONOMY_LLM"
+                try:
+                    parsed = json.loads(orch_raw)
+                    if isinstance(parsed.get("route"), list) and parsed["route"]:
+                        orch_plan = parsed
+                except json.JSONDecodeError:
+                    orch_plan = None
 
     if not orch_plan:
-        orch_plan = _heuristic_route(sanitized_query, existing_state)
+        orch_plan = heuristic_plan
 
     route_steps: List[str] = list(orch_plan["route"])
     order_id = orch_plan.get("order_id")
@@ -1116,6 +1215,9 @@ def run_multi_agent_pipeline(
     refund_approval_record: Optional[Dict[str, Any]] = None
     escalation_ticket_record: Optional[Dict[str, Any]] = None
     rag_res: Optional[Dict[str, Any]] = None
+    policy_cache_key: Optional[str] = None
+    policy_norm_query: Optional[str] = None
+    cached_policy_entry: Optional[Dict[str, Any]] = None
     escalation_reason = ""
 
     # ── STEP 2: InventoryAgent ──────────────────────────────────────────────
@@ -1379,6 +1481,36 @@ def run_multi_agent_pipeline(
             latency_ms=pol_dur,
         )
 
+        # Tier 1 FinOps Semantic Policy Cache check (public non-PII FAQ responses only)
+        if intent == "policy_inquiry" and cfg_finops["semantic_cache_enabled"]:
+            policy_cache_key, policy_norm_query = finops.compute_policy_cache_key(sanitized_query, lang)
+            cached = database.get_cached_policy_response(policy_cache_key)
+            if cached:
+                cached_policy_entry = cached
+                s_retrieval = max(s_retrieval, float(cached.get("retrieval_score", 0.0)))
+                cache_hit = True
+                finops_tier = "TIER_1_CACHE_HIT"
+                tracer.add_span(
+                    node="FinOpsCache",
+                    parent="PolicyAgent",
+                    role="Tier 1 Semantic Policy Cache",
+                    model="Zero-Token Cache",
+                    duration_ms=0.2,
+                    status="OK",
+                    summary=f"CACHE_HIT ({policy_norm_query}) — 0 tokens, $0.00",
+                )
+                audit.record_audit(
+                    trace_id=tracer.trace_id,
+                    session_id=session_id,
+                    actor_id=customer_id,
+                    actor_role=actor_role,
+                    action="FINOPS_CACHE_HIT",
+                    tool_name="FinOpsCache",
+                    input_data={"cache_key": policy_cache_key, "normalized": policy_norm_query},
+                    output_data={"hit_count": cached["hit_count"], "saved_usd": finops.NAIVE_ALL_LLM_COST_PER_CONV_USD},
+                    decision="CACHE_HIT",
+                )
+
     # ── STEP 4b: Calculator Tool ────────────────────────────────────────────
     if "Calculator" in route_steps:
         t_calc = time.perf_counter()
@@ -1467,32 +1599,73 @@ def run_multi_agent_pipeline(
     t_comm = time.perf_counter()
     full_state = database.read_workflow_state(session_id) or {}
     final_response = None
+    synth_model_label = model_label
 
-    if effective_key:
-        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:200]}" for m in history)
-        mem_hint = ", ".join(f"{m['memory_key']}={m['memory_value']}" for m in long_memories) or "none"
-        citations_hint = ", ".join((rag_res or {}).get("citations") or []) or "none"
-        target_lang_name = "French (Français)" if lang == "fr" else "English"
-        final_response = _call_gemini(
-            system_prompt=(
-                f"You are Support Agent's Communication Agent. Write a clear, warm, concise response STRICTLY in {target_lang_name} "
-                f"using ONLY facts from the Verified Workflow State below. Never invent numbers, days, or dollar amounts.\n"
-                f"If PolicyAgent retrieved sources ({citations_hint}), cite the exact source path(s) explicitly.\n"
-                f"If a refund is PENDING_APPROVAL (> ${REFUND_AUTO_THRESHOLD:.0f}), state clearly that a supervisor will review it before issuing the label.\n"
-                f"If a refund is AUTO_APPROVED (<= ${REFUND_AUTO_THRESHOLD:.0f}), include the return reference and prepaid label URL.\n"
-                "Never expose internal database names, raw HTML tags, or raw JSON."
-            ),
-            user_prompt=(
-                f"Customer long-term memory: {mem_hint}\n"
-                f"Recent history:\n{history_text or '(none)'}\n\n"
-                f"Customer message: {sanitized_query}\n\n"
-                f"Verified Workflow State:\n{json.dumps(full_state, indent=2)}"
-            ),
-            temperature=0.2,
-            api_key=effective_key,
-        )
-        if final_response:
-            gemini_calls += 1
+    if cached_policy_entry is not None:
+        final_response = cached_policy_entry["response_text"]
+        synth_model_label = "finops-semantic-cache"
+    elif effective_key:
+        if cfg_finops["zero_token_fastpath_enabled"] and intent in finops.ZERO_TOKEN_FASTPATH_INTENTS:
+            synth_model_label = "tier0-zero-token"
+        else:
+            synth_budget = finops.check_llm_budget(customer_id)
+            if not synth_budget["allowed"]:
+                budget_guard_reason = synth_budget["reason"]
+                finops_tier = "TIER_0_BUDGET_GUARD"
+                synth_model_label = "budget-guard-fallback"
+                tracer.add_span(
+                    node="FinOpsBudgetGuard",
+                    parent="SupportAgent-Orchestrator",
+                    role="Hard Cost Cap & Conservation Circuit Breaker",
+                    model="FinOps Guard",
+                    duration_ms=0.2,
+                    status="WARN",
+                    summary=f"CONSERVATION ({budget_guard_reason}) -> 0 tokens, $0.00",
+                )
+                audit.record_audit(
+                    trace_id=tracer.trace_id,
+                    session_id=session_id,
+                    actor_id=customer_id,
+                    actor_role=actor_role,
+                    action="FINOPS_BUDGET_CONSERVATION",
+                    tool_name="FinOpsBudgetGuard",
+                    input_data={"customer_id": customer_id, "intent": intent},
+                    output_data={"reason": budget_guard_reason, "usage": synth_budget["usage"]},
+                    decision="CONSERVATION_0_USD",
+                )
+            else:
+                history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:200]}" for m in history)
+                mem_hint = ", ".join(f"{m['memory_key']}={m['memory_value']}" for m in long_memories) or "none"
+                citations_hint = ", ".join((rag_res or {}).get("citations") or []) or "none"
+                target_lang_name = "French (Français)" if lang == "fr" else "English"
+                final_response, synth_usage = _call_gemini_with_usage(
+                    system_prompt=(
+                        f"You are Support Agent's Communication Agent. Write a clear, warm, concise response STRICTLY in {target_lang_name} "
+                        f"using ONLY facts from the Verified Workflow State below. Never invent numbers, days, or dollar amounts.\n"
+                        f"If PolicyAgent retrieved sources ({citations_hint}), cite the exact source path(s) explicitly.\n"
+                        f"If a refund is PENDING_APPROVAL (> ${REFUND_AUTO_THRESHOLD:.0f}), state clearly that a supervisor will review it before issuing the label.\n"
+                        f"If a refund is AUTO_APPROVED (<= ${REFUND_AUTO_THRESHOLD:.0f}), include the return reference and prepaid label URL.\n"
+                        "Never expose internal database names, raw HTML tags, or raw JSON."
+                    ),
+                    user_prompt=(
+                        f"Customer long-term memory: {mem_hint}\n"
+                        f"Recent history:\n{history_text or '(none)'}\n\n"
+                        f"Customer message: {sanitized_query}\n\n"
+                        f"Verified Workflow State:\n{json.dumps(full_state, indent=2)}"
+                    ),
+                    temperature=0.2,
+                    api_key=effective_key,
+                    max_output_tokens=synth_budget["max_output_tokens"],
+                )
+                if final_response:
+                    p_tok = int(synth_usage["prompt_tokens"])
+                    c_tok = int(synth_usage["completion_tokens"])
+                    total_prompt_tokens += p_tok
+                    total_completion_tokens += c_tok
+                    total_llm_cost += finops.calculate_token_cost_usd(
+                        synth_usage["model"], p_tok, c_tok
+                    )
+                    finops_tier = "TIER_2_ECONOMY_LLM"
 
     if not final_response:
         final_response = _fallback_synthesize(intent, lang, full_state, sanitized_query)
@@ -1570,6 +1743,26 @@ def run_multi_agent_pipeline(
 
     final_response = guardrail.sanitize_output(final_response)
 
+    # Populate Tier 1 Semantic Policy Cache on verified public policy answers
+    if (
+        intent == "policy_inquiry"
+        and cfg_finops["semantic_cache_enabled"]
+        and not cache_hit
+        and grounding_info["grounded"]
+        and not escalated_automatically
+        and policy_cache_key
+        and rag_res
+        and float(rag_res.get("retrieval_score", 0.0)) >= 0.45
+    ):
+        database.save_cached_policy_response(
+            cache_key=policy_cache_key,
+            language=lang,
+            normalized_query=policy_norm_query or sanitized_query[:120],
+            response_text=final_response,
+            citations=rag_res.get("citations") or [],
+            retrieval_score=float(rag_res.get("retrieval_score", 0.0)),
+        )
+
     database.update_workflow_state_optimistic(
         session_id, "communication_agent", final_response, expected_version=current_version
     )
@@ -1582,12 +1775,12 @@ def run_multi_agent_pipeline(
         node="CommunicationAgent",
         parent="SupportAgent-Orchestrator",
         role="Grounded Bilingual Synthesis & Verification",
-        model=model_label,
+        model=synth_model_label,
         duration_ms=comm_dur,
         status="WARN" if escalated_automatically else "OK",
         summary=(
             f"Lang: {lang.upper()} | Grounding: {'PASS' if grounding_info['grounded'] else 'ESCALATED'} | "
-            f"Confidence: {confidence_info['score']:.2f}"
+            f"Confidence: {confidence_info['score']:.2f} | FinOps: {finops_tier}"
         ),
         state_transition=f"v{v_prev} → v{current_version}",
     )
@@ -1596,7 +1789,15 @@ def run_multi_agent_pipeline(
     is_escalated = escalation_ticket_record is not None
     is_autonomous = not is_escalated
 
-    est_cost = round(0.00001 + gemini_calls * _AVG_GEMINI_CALL_COST_USD, 6)
+    est_cost = round(total_llm_cost, 6)
+    finops_payload = _build_finops_summary(
+        tier=finops_tier,
+        prompt_tokens=total_prompt_tokens,
+        completion_tokens=total_completion_tokens,
+        cost_usd=est_cost,
+        cache_hit=cache_hit,
+        budget_guard_reason=budget_guard_reason,
+    )
     database.record_conversation_metric(
         trace_id=tracer.trace_id,
         session_id=session_id,
@@ -1614,6 +1815,11 @@ def run_multi_agent_pipeline(
         total_latency_ms=trace_out["total_duration_ms"],
         agent_latencies={s["node"]: s["duration_ms"] for s in tracer.spans},
         estimated_cost_usd=est_cost,
+        finops_tier=finops_tier,
+        prompt_tokens=total_prompt_tokens,
+        completion_tokens=total_completion_tokens,
+        cache_hit=cache_hit,
+        naive_baseline_cost_usd=finops.NAIVE_ALL_LLM_COST_PER_CONV_USD,
     )
 
     return {
@@ -1626,6 +1832,7 @@ def run_multi_agent_pipeline(
         "fraud_flag": fraud_info["fraud_flag"],
         "confidence": confidence_info,
         "grounding": grounding_info,
+        "finops": finops_payload,
         "security_event": None,
         "guardrail": g_res,
         "refund_approval": refund_approval_record,
