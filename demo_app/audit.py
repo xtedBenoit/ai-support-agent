@@ -1,7 +1,7 @@
 """
 audit.py
 ========
-Append-Only, PII-Masked Enterprise Audit Log for NovaMart.
+Append-Only, PII-Masked Enterprise Audit Log for Support Agent.
 
 Every security event, agent routing decision, tool invocation, guardrail action,
 escalation, refund decision, and GDPR erasure is recorded immutably with `trace_id`.

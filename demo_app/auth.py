@@ -1,7 +1,7 @@
 """
 auth.py
 =======
-JWT Identity & RBAC Security Layer for NovaMart Enterprise AI Support.
+JWT Identity & RBAC Security Layer for Support Agent Enterprise AI Platform.
 
 Supports:
   - Local HS256 signed JWT tokens (`AUTH_MODE=local_jwt`, default for live demos & tests)
@@ -23,7 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 JWT_SECRET = os.getenv(
     "JWT_SECRET",
-    "novamart-enterprise-demo-jwt-secret-key-2026-prod-grade-hmac256",
+    "support-agent-enterprise-jwt-secret-key-2026-prod-grade-hmac256",
 )
 JWT_ALGORITHM = "HS256"
 JWT_EXP_MINUTES = int(os.getenv("JWT_EXP_MINUTES", "480"))
@@ -33,7 +33,7 @@ COGNITO_JWKS_URL = os.getenv("COGNITO_JWKS_URL", "")
 COGNITO_AUDIENCE = os.getenv("COGNITO_AUDIENCE", "")
 COGNITO_ISSUER = os.getenv("COGNITO_ISSUER", "")
 
-_DEMO_PASSWORD = os.getenv("NOVAMART_DEMO_PASSWORD", "demo123")
+_DEMO_PASSWORD = os.getenv("SUPPORT_AGENT_DEMO_PASSWORD", "demo123")
 _jwks_client: Optional[jwt.PyJWKClient] = None
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -71,25 +71,25 @@ DEMO_ACCOUNTS: List[Dict[str, Any]] = [
         "tier": "Standard",
     },
     {
-        "identifier": "agent@novamart.demo",
+        "identifier": "agent@support-agent.demo",
         "sub": "STAFF-AGENT-01",
-        "email": "agent@novamart.demo",
+        "email": "agent@support-agent.demo",
         "name": "Marc Support Agent",
         "role": "agent",
         "tier": "Staff",
     },
     {
-        "identifier": "supervisor@novamart.demo",
+        "identifier": "supervisor@support-agent.demo",
         "sub": "STAFF-SUP-01",
-        "email": "supervisor@novamart.demo",
+        "email": "supervisor@support-agent.demo",
         "name": "Claire Supervisor",
         "role": "supervisor",
         "tier": "Staff",
     },
     {
-        "identifier": "admin@novamart.demo",
+        "identifier": "admin@support-agent.demo",
         "sub": "STAFF-ADMIN-01",
-        "email": "admin@novamart.demo",
+        "email": "admin@support-agent.demo",
         "name": "Teddy Admin",
         "role": "admin",
         "tier": "Staff",
@@ -132,7 +132,7 @@ def create_access_token(
         "tier": user_dict.get("tier", "Standard"),
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=ttl)).timestamp()),
-        "iss": "novamart-auth",
+        "iss": "support-agent-auth",
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 

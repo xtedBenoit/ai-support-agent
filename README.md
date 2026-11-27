@@ -1,5 +1,5 @@
 ---
-title: NovaMart Multi-Agent AI Support
+title: Support Agent
 emoji: 🛡️
 colorFrom: indigo
 colorTo: emerald
@@ -8,25 +8,14 @@ app_port: 7860
 pinned: false
 ---
 
-# NovaMart — Enterprise Multi-Agent Customer Support System
+# Support Agent — Enterprise Multi-Agent Customer Support Platform
 
 [![AWS Bedrock](https://img.shields.io/badge/AWS-Bedrock_AgentCore-FF9900?style=flat-square&logo=amazonwebservices&logoColor=white)](https://aws.amazon.com/bedrock/)
-[![Strands Agents SDK](https://img.shields.io/badge/SDK-Strands_Agents-6366F1?style=flat-square)](https://strandsagents.com/)
-[![FastAPI](https://img.shields.io/badge/Live_Demo-FastAPI_+_Gemini-009688?style=flat-square&logo=fastapi&logoColor=white)](./demo_app)
-[![Eval CI](https://img.shields.io/badge/Eval_300_Cases-CI_Gate_Passing-10B981?style=flat-square)](./.github/workflows/eval-ci.yml)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI_+_Gemini-009688?style=flat-square&logo=fastapi&logoColor=white)](./demo_app)
+[![Zendesk Ready](https://img.shields.io/badge/CRM-Pluggable_(Zendesk_v2)-03363D?style=flat-square)](./demo_app/crm_adapters)
+[![Eval CI](https://img.shields.io/badge/Eval_300_Cases-100%25_Passing-10B981?style=flat-square)](./.github/workflows/eval-ci.yml)
 
-> **Production-grade hierarchical Multi-Agent AI system** automating e-commerce customer support with **Amazon Bedrock AgentCore**, **Strands Agents SDK**, **Parallel Multi-Agent RAG (3 S3 Vectors Knowledge Bases)**, **DynamoDB Optimistic Concurrency Locking**, **Bedrock Guardrails**, and **CloudWatch / X-Ray Distributed Tracing**.
->
-> Upgraded to **v2.0 Enterprise Production Platform** (`demo_app/`, `eval/`, `tests/`) featuring **Zero-Trust JWT & RBAC**, **$100 HITL Refund Approval Queue**, **Append-Only PII-Masked Audit Log**, **Contextual Grounding & Calculated Confidence Score**, **Native Bilingual FR/EN**, **SSE Streaming**, **Signed WhatsApp/Telegram Webhooks**, **GDPR Long-Term Memory**, and **Automated 300-Conversation CI Evaluation** at **\$0/month**.
-
-### v2.0 Production Engineering Pillars
-
-- **Zero-Trust JWT Identity & Tenant Isolation (`demo_app/auth.py`)** : HS256 JWT + Cognito JWKS hook; `customer_id` is extracted strictly from JWT `sub` (never from JSON body or LLM args); cross-customer order queries are deterministically denied and audited.
-- **Human-in-the-Loop Escalation & Refund Queue (`demo_app/gemini_orchestrator.py`)** : Enriched escalation tickets (intent, detected emotion/anger, fraud flag, confidence score `< 0.65`, PII-masked transcript) + `$100` refund threshold (`AUTO_APPROVED` vs supervisor `PENDING_APPROVAL` RBAC queue).
-- **Anti-Hallucination & Calculated Confidence** : Contextual grounding verification on policy claims & citations + deterministic formula (`0.30*retrieval + 0.30*tools + 0.25*grounding + 0.15*intent`).
-- **Immutable Audit Log & Metrics (`demo_app/audit.py`)** : Append-only SQLite audit trail protected by `BEFORE UPDATE/DELETE` triggers with automatic Credit Card, SSN, Email & Phone masking, plus P50/P95 latency, cost/conv, and resolution metrics.
-- **Pluggable CRM / Ticketing Adapters (`demo_app/crm_adapters/`)** : Provider-agnostic `CRMAdapter` + `CRMRegistry` with **Zendesk Support API v2** (live REST + sandbox mode + bidirectional HMAC-SHA256 webhooks), **Generic Webhook CRM** (Freshdesk / Jira / Custom), and **Local Back-Office**, switchable at runtime via RBAC API.
-- **Automated 300-Case Evaluation & CI Gate (`eval/`, `.github/workflows/eval-ci.yml`)** : 150 FR + 150 EN conversations (including 20% adversarial prompt injections, cross-customer theft, fraud & PII) verified automatically on every push.
+> **Production-grade hierarchical Multi-Agent AI system** automating customer support with **Zero-Trust JWT & RBAC**, **$100 HITL Refund Approval Queue**, **Pluggable CRM Adapters (Zendesk Support API v2 default)**, **Append-Only PII-Masked Audit Log**, **Contextual Grounding & Calculated Confidence**, **Native Bilingual FR/EN Parallel RAG**, **SSE Streaming**, **Signed Webhooks**, and **Automated 300-Conversation CI Evaluation**.
 
 ---
 
@@ -34,94 +23,65 @@ pinned: false
 
 ```mermaid
 flowchart LR
-    Client((Customer)) --> Guard["🛡️ Bedrock Guardrail<br/>PII Redaction & Prompt Injection"]
-    Guard --> Orch["🧠 NovaMart-Orchestrator<br/>Claude Haiku 4.5 (t=0.0)"]
+    Client["Client (Web SSE / WhatsApp / Telegram)"] --> Auth["🔐 JWT Auth & Bilingual Guardrail"]
+    Auth --> Orch["🧠 SupportAgent-Orchestrator<br/>Intent, Emotion, Fraud & Confidence"]
 
-    Orch --> Inv["📦 InventoryAgent<br/>Claude Sonnet 4.5 (t=0.1)"]
-    Orch --> Ref["💳 RefundAgent<br/>Claude Sonnet 4.5 (t=0.1)"]
-    Orch --> Pol["📚 PolicyAgent<br/>Claude Sonnet 4.5 (t=0.2)"]
-    Orch --> Comm["💬 CommunicationAgent<br/>Claude Sonnet 4.5 (t=0.3)"]
+    Orch --> Inv["📦 InventoryAgent<br/>Owner-Scoped Orders"]
+    Orch --> Ref["💳 RefundAgent<br/><= $100 Auto | > $100 HITL"]
+    Orch --> Pol["📚 PolicyAgent<br/>Parallel RAG (3 KBs FR/EN)"]
+    Orch --> Esc["🚨 EscalationAgent<br/>SLA Ticketing & Transcript"]
+    Orch --> Comm["💬 CommunicationAgent<br/>Grounding & Citations"]
 
-    Inv --> DDB[("DynamoDB<br/>Orders / Customers / WorkflowState<br/>(Optimistic Locking)")]
-    Ref --> DDB
-    Comm --> DDB
-
-    Pol -->|ThreadPoolExecutor| KB1[("KB: Returns<br/>S3 Vectors")]
-    Pol -->|ThreadPoolExecutor| KB2[("KB: Shipping<br/>S3 Vectors")]
-    Pol -->|ThreadPoolExecutor| KB3[("KB: Warranty<br/>S3 Vectors")]
+    Esc --> CRM["🔌 CRMRegistry (Zendesk / Webhook CRM / Local)"]
+    Inv & Ref & Esc & Comm --> DB[("SQLite / DynamoDB + Append-Only Audit Log")]
 ```
 
-### Live AWS X-Ray Distributed Trace Map
+---
 
-Captured from live end-to-end execution on AWS `us-east-1` with 100% X-Ray Transaction Search sampling:
+## Core Production Engineering Pillars
 
-![AWS X-Ray Service Map](./screenshots/xray_service_map_overview.png)
+- **Zero-Trust JWT Identity & Tenant Isolation ([auth.py](./demo_app/auth.py))** : HS256 JWT + Cognito JWKS hook; `customer_id` is extracted strictly from `jwt_payload["sub"]` (never from request JSON or LLM arguments). Cross-customer order access attempts are blocked and audited (`CROSS_CUSTOMER_ACCESS_DENIED`).
+- **Human-in-the-Loop Escalation & Refund Approval Queue ([gemini_orchestrator.py](./demo_app/gemini_orchestrator.py))** : Enriched tickets (`intent`, `emotion`, `confidence_score`, `fraud_flag`, PII-masked transcript) + `$100.00` refund threshold (`AUTO_APPROVED` vs supervisor `PENDING_APPROVAL` RBAC queue).
+- **Pluggable CRM / Ticketing Adapters ([demo_app/crm_adapters](./demo_app/crm_adapters))** : Provider-agnostic `CRMAdapter` + `CRMRegistry` shipping with **Zendesk Support API v2** (live REST + sandbox mode + bidirectional HMAC-SHA256 webhooks), **Generic Webhook CRM** (Freshdesk / Jira / Custom), and **Local Back-Office**, switchable at runtime by supervisors/admins.
+- **Anti-Hallucination & Calculated Confidence** : Contextual grounding checks verify policy numbers and source citations alongside a deterministic confidence score (`0.30*retrieval + 0.30*tools + 0.25*grounding + 0.15*intent`, auto-escalating below `0.65`).
+- **Immutable Audit Log & Real-Time Metrics ([audit.py](./demo_app/audit.py), [database.py](./demo_app/database.py))** : Append-only SQLite audit log protected by `BEFORE UPDATE/DELETE` triggers with Credit Card, SSN, Email & Phone redaction, plus P50/P95 latency, autonomous resolution %, and cost/conversation metrics.
+- **Bilingual FR/EN, SSE Streaming, Memory & Webhooks** : Real-time Server-Sent Events (`POST /api/chat/stream`), bilingual FR/EN policy KBs, GDPR long-term memory erasure (`DELETE /api/memory`), and signed WhatsApp & Telegram webhooks with idempotency.
+- **Automated 300-Case Evaluation & CI Gate ([eval/](./eval), [.github/workflows/eval-ci.yml](./.github/workflows/eval-ci.yml))** : 150 FR + 150 EN labeled conversations (including 20% adversarial prompt injection, cross-customer theft, fraud, and PII cases) verified on every push.
 
 ---
 
-## Production Engineering Highlights
-
-| Concern | Implementation | Why It Matters in Production |
-| :--- | :--- | :--- |
-| **FinOps Model Tiering** | **Claude Haiku 4.5** (`t=0.0`) as Orchestrator Router; **Claude Sonnet 4.5** (`t=0.1–0.3`) only for specialist reasoning | Cuts routing latency & inference cost by >60% without sacrificing synthesis quality. |
-| **Parallel Multi-Agent RAG** | `ThreadPoolExecutor(max_workers=3)` + `as_completed()` across 3 isolated **S3 Vectors** Knowledge Bases (`Returns`, `Shipping`, `Warranty`) | Queries all 3 policy domains concurrently instead of sequentially (~3× faster RAG). |
-| **Concurrency Safety** | Shared `workflow-state` table with **Optimistic Locking** (`version` check `v0 → v1 → v2 → v3`) | Prevents race conditions and lost updates when multiple specialist agents write state. |
-| **Enterprise Guardrails** | Bedrock Guardrail (v1) + Demo Adapter filter for **Prompt Injection**, **Denied Topics**, and **PII Redaction** (Credit Cards, SSNs) | Protects customer data and blocks jailbreak attempts before reaching LLMs. |
-| **Full Observability** | AWS CloudWatch Logs (`INFO`) + AWS X-Ray distributed traces (`aws/spans`) + Live SVG Service Map in the web console | End-to-end visibility into every agent hop, tool call, and Knowledge Base query. |
-| **Cloud-Agnostic Adapter** | Dual-mode architecture: **AWS Bedrock Production** (`src/`) + **Zero-Cost Live Demo** (`demo_app/` with FastAPI, SQLite, Gemini API & IP Rate-Limiting) | Enables safe public demonstrations without exposing AWS credentials or risking runaway Bedrock bills. |
-
----
-
-## Quick Start — Live Interactive Web Console (FastAPI + Gemini API)
-
-Run the live web console with an interactive X-Ray-style Service Map in 30 seconds:
+## Quick Start (Local & Docker)
 
 ```bash
-# 1. Install lightweight demo dependencies
+# 1. Install dependencies
 pip install -r demo_app/requirements.txt
 
-# 2. (Optional) Add your free Google Gemini API key to .env
-#    Get a free key at https://aistudio.google.com/apikey
-echo "GEMINI_API_KEY=your_gemini_api_key_here" >> .env
+# 2. (Optional) Configure .env for live Gemini 2.5 Flash or Zendesk REST API v2
+cp .env.example .env
 
-# 3. Launch the server
+# 3. Start the server (works immediately even without API keys via deterministic adapters)
 uvicorn demo_app.server:app --reload --port 8000
 ```
 
-Open **`http://localhost:8000`** in your browser. *(Works immediately even without an API key via the built-in deterministic fallback adapter, or with live Gemini 2.5 Flash inference once `GEMINI_API_KEY` is configured.)*
+Open **`http://localhost:8000`** to access all three tabs:
+1. **Support Client (SSE + JWT)** — Live streaming chat, X-Ray service map, JWT customer switcher, GDPR memory controls.
+2. **Back-Office (RBAC)** — `agent` / `supervisor` / `admin` role switcher, HITL refund queue, escalated tickets, pluggable CRM switcher (Zendesk / Webhook CRM / Local), WhatsApp webhook simulator, and immutable audit log.
+3. **Métriques & Eval CI** — Live KPIs, per-agent P50/P95 latencies, and the 300-case evaluation benchmark report.
 
----
-
-## 1-Click Free Online Deployment (Hugging Face Spaces / Render)
-
-This repository includes a production `Dockerfile` ready for free hosting:
-
-- **Hugging Face Spaces (Recommended, 16 GB RAM Free)**:
-  1. Create a new Space → SDK: **Docker**.
-  2. Connect this GitHub repository (or push directly).
-  3. In **Settings → Variables and secrets**, add `GEMINI_API_KEY` (and optionally `RATE_LIMIT_PER_HOUR=20`).
-  4. Your live Multi-Agent Console is online at `https://<username>-novamart-ai.hf.space`!
-- **Render (Free Web Service)**:
-  1. Connect this repo as a **Docker** service.
-  2. Add `GEMINI_API_KEY` in Environment Variables.
-
----
-
-## AWS Production Deployment (`src/`)
-
-For full AWS Bedrock AgentCore deployment (`DynamoDB`, `S3 Vectors`, `3 Bedrock KBs`, `Bedrock Guardrail`, `AgentCore Runtime`, `CloudWatch & X-Ray`):
+### Run Automated Tests & 300-Case CI Evaluation
 
 ```bash
-# 1. Deploy CloudFormation stack & seed data
-aws cloudformation create-stack --stack-name udacity-agentcore --template-body file://infrastructure/starter_stack.yaml --capabilities CAPABILITY_NAMED_IAM
-python infrastructure/seed_data.py
-
-# 2. Deploy Guardrail, AgentCore Runtime, Memory & Observability
-python src/agent_orchestrator.py deploy
-
-# 3. Run full end-to-end test suite (120/120 pts)
-python tests/test_agent.py all
+pytest tests/test_production_features.py tests/test_crm_adapters.py -v
+python -X utf8 eval/generate_dataset.py
+python -X utf8 eval/evaluator.py --ci
 ```
+
+---
+
+## Cloud Deployment
+
+- **Hugging Face Spaces / Docker** : Ready out of the box via [Dockerfile](./Dockerfile) (`PORT=7860`). Optionally set `GEMINI_API_KEY`, `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, and `ZENDESK_API_TOKEN` in **Settings → Variables and secrets**.
+- **AWS Bedrock AgentCore (`src/` & `infrastructure/`)** : Deploy production DynamoDB, S3, S3 Vectors, IAM, and CloudWatch infrastructure using [cloudformation_stack.yaml](./infrastructure/cloudformation_stack.yaml) and [agent_orchestrator.py](./src/agent_orchestrator.py).
 
 ---
 
@@ -129,21 +89,23 @@ python tests/test_agent.py all
 
 ```text
 ai-support-agent/
-├── src/                        # AWS Production Multi-Agent Engine (Bedrock AgentCore + Strands SDK)
-│   ├── agent_orchestrator.py   # 5-Agent Graph, Parallel RAG, Guardrail & Runtime Deployment
-│   ├── agent_observability.py  # CloudWatch Logs & X-Ray Distributed Tracing
-│   └── bedrock_kb_retrieval.py # Amazon Bedrock Knowledge Base retriever
-├── demo_app/                   # Public Live Showcase (FastAPI + Gemini API + Interactive Console)
-│   ├── server.py               # FastAPI API + IP Rate-Limiting
-│   ├── gemini_orchestrator.py  # Gemini API Adapter + Live Trace Collector
-│   ├── database.py             # SQLite Adapter with Optimistic Locking (v0 -> v3)
-│   ├── rag_engine.py           # Parallel 3-KB RAG via ThreadPoolExecutor
-│   ├── guardrail.py            # Prompt Injection & PII Redaction Filter
-│   └── static/index.html       # Interactive Dark-Mode Console & Live SVG Service Map
-├── infrastructure/             # AWS CloudFormation IaC & deterministic seed script
-├── tests/                      # Automated integration & grading suite (120/120)
-├── screenshots/                # Verified AWS Console, X-Ray Service Map & Test outputs
-└── Dockerfile                  # Zero-config container for Hugging Face Spaces / Render
+├── demo_app/
+│   ├── server.py               # FastAPI server, SSE streaming & RBAC endpoints
+│   ├── auth.py                 # HS256 JWT + AWS Cognito JWKS auth & RBAC deps
+│   ├── database.py             # SQLite tables, optimistic locking, HITL queue & metrics
+│   ├── audit.py                # Append-only PII-masked audit log writer
+│   ├── guardrail.py            # Bilingual FR/EN safety, prompt-injection & PII filter
+│   ├── rag_engine.py           # Parallel 3-KB RAG engine (FR/EN)
+│   ├── gemini_orchestrator.py  # Multi-agent router, confidence, grounding & escalation
+│   ├── webhooks.py             # WhatsApp, Telegram & bidirectional CRM webhooks
+│   ├── crm_adapters/           # Pluggable CRMAdapter + Zendesk API v2 + Registry
+│   └── static/index.html       # 3-tab Web Console + Live X-Ray SVG Service Map
+├── eval/                       # 300-case FR/EN benchmark generator & CI evaluator
+├── tests/                      # Production security, RBAC, HITL & CRM adapter tests
+├── src/                        # AWS Bedrock AgentCore & CloudWatch/X-Ray runtime
+├── infrastructure/             # AWS CloudFormation IaC, seed & cleanup scripts
+├── .github/workflows/          # GitHub Actions CI gate (pytest + 300-case eval)
+└── Dockerfile                  # Container image for Hugging Face Spaces / Render
 ```
 
 ---

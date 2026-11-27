@@ -5,7 +5,7 @@ Zendesk Support API v2 Adapter (Flagship Enterprise CRM Connector).
 
 Features:
   - Builds authentic Zendesk `/api/v2/tickets.json` payloads with SLA priority
-    mapping, tags (`novamart`, intent, emotion, `fraud` if flagged), internal
+    mapping, tags (`support_agent`, intent, emotion, `fraud` if flagged), internal
     PII-masked agent notes (`public: False`), and `external_id`.
   - Live Mode: When `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, and `ZENDESK_API_TOKEN`
     are configured, executes real REST API v2 calls via `httpx.Client`.
@@ -57,7 +57,7 @@ class ZendeskCRMAdapter(CRMAdapter):
         )
 
     def _webhook_secret(self) -> str:
-        return os.getenv("ZENDESK_WEBHOOK_SECRET", "novamart-zendesk-webhook-secret")
+        return os.getenv("ZENDESK_WEBHOOK_SECRET", "support-agent-zendesk-webhook-secret")
 
     def is_live_configured(self) -> bool:
         sub, email, token = self._creds()
@@ -68,7 +68,7 @@ class ZendeskCRMAdapter(CRMAdapter):
         zd_priority = _PRIORITY_MAP.get(payload.priority.upper(), "normal")
         tags = sorted(
             {
-                "novamart",
+                "support_agent",
                 f"tier_{payload.customer_tier.lower()}",
                 f"emotion_{payload.emotion.lower()}",
                 f"intent_{payload.intent.lower()}",
@@ -82,7 +82,7 @@ class ZendeskCRMAdapter(CRMAdapter):
             for m in payload.transcript[-8:]
         ]
         internal_note = (
-            f"[NovaMart AI Escalation Handoff]\n"
+            f"[Support Agent AI Escalation Handoff]\n"
             f"Internal Ref: {payload.internal_ticket_id} | Trace: {payload.trace_id}\n"
             f"Customer: {payload.customer_id} ({payload.customer_tier} Tier)\n"
             f"Category: {payload.category} | Intent: {payload.intent}\n"
@@ -106,11 +106,11 @@ class ZendeskCRMAdapter(CRMAdapter):
                     "public": False,
                 },
                 "custom_fields": [
-                    {"id": "novamart_customer_id", "value": payload.customer_id},
-                    {"id": "novamart_confidence", "value": payload.confidence_score},
-                    {"id": "novamart_emotion", "value": payload.emotion},
-                    {"id": "novamart_fraud_flag", "value": payload.fraud_flag},
-                    {"id": "novamart_trace_id", "value": payload.trace_id},
+                    {"id": "support_agent_customer_id", "value": payload.customer_id},
+                    {"id": "support_agent_confidence", "value": payload.confidence_score},
+                    {"id": "support_agent_emotion", "value": payload.emotion},
+                    {"id": "support_agent_fraud_flag", "value": payload.fraud_flag},
+                    {"id": "support_agent_trace_id", "value": payload.trace_id},
                 ],
             }
         }
@@ -142,7 +142,7 @@ class ZendeskCRMAdapter(CRMAdapter):
             )
 
         zd_id = f"ZD-{uuid.uuid4().hex[:6].upper()}"
-        demo_sub = sub or "novamart-demo"
+        demo_sub = sub or "support-agent-demo"
         return CRMExternalRef(
             provider=self.provider_name,
             mode="sandbox",
@@ -165,7 +165,7 @@ class ZendeskCRMAdapter(CRMAdapter):
             "ticket": {
                 "status": zd_status,
                 "comment": {
-                    "body": f"[NovaMart Sync by {actor}] {note or f'Status updated to {zd_status}'}",
+                    "body": f"[Support Agent Sync by {actor}] {note or f'Status updated to {zd_status}'}",
                     "public": False,
                 },
             }
@@ -190,7 +190,7 @@ class ZendeskCRMAdapter(CRMAdapter):
                 raw_payload=update_body,
             )
 
-        demo_sub = sub or "novamart-demo"
+        demo_sub = sub or "support-agent-demo"
         return CRMExternalRef(
             provider=self.provider_name,
             mode="sandbox",

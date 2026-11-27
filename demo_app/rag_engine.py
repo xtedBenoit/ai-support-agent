@@ -3,9 +3,9 @@ rag_engine.py
 =============
 Bilingual (FR / EN) Parallel Multi-Agent RAG Adapter mirroring the 3 Amazon Bedrock
 Knowledge Bases backed by S3 Vectors:
-  - `returns-policy-index`  (KB IDG2DDMQSR)
-  - `shipping-policy-index` (KB JIQN6DFVLD)
-  - `warranty-policy-index` (KB DYO8SB7L3Q)
+  - `returns-policy-index`  (KB-RETURNS-01)
+  - `shipping-policy-index` (KB-SHIPPING-01)
+  - `warranty-policy-index` (KB-WARRANTY-01)
 
 Uses `ThreadPoolExecutor(max_workers=3)` + `as_completed()` to query all three
 policy domains concurrently and compute a deterministic `retrieval_score` + citations
@@ -22,7 +22,7 @@ from demo_app import guardrail
 # Re-export unified language detector (no duplicate logic)
 detect_language = guardrail.detect_language
 
-_CUSTOMER_TIERS_DOC_EN = """NovaMart Customer Tier Program (Updated Jan 2025)
+_CUSTOMER_TIERS_DOC_EN = """Support Agent Customer Tier Program (Updated Jan 2025)
 STANDARD TIER:
 - Default tier for all new customers
 - 30-day return window
@@ -41,7 +41,7 @@ Benefits:
 - Dedicated account manager for orders over $500
 Tier status is evaluated on a rolling 12-month basis with 30 days downgrade notice."""
 
-_CUSTOMER_TIERS_DOC_FR = """Programme de Niveaux Clients NovaMart (Mise à jour Janv 2025)
+_CUSTOMER_TIERS_DOC_FR = """Programme de Niveaux Clients Support Agent (Mise à jour Janv 2025)
 NIVEAU STANDARD :
 - Niveau par défaut pour tous les nouveaux clients
 - Délai de retour de 30 jours
@@ -62,14 +62,14 @@ Le statut est réévalué sur 12 mois glissants avec préavis de 30 jours."""
 
 KNOWLEDGE_BASES: Dict[str, Dict[str, Any]] = {
     "returns": {
-        "kb_id": "IDG2DDMQSR",
+        "kb_id": "KB-RETURNS-01",
         "index_name": "returns-policy-index",
         "s3_prefix": "policies/returns/",
         "documents": {
             "en": [
                 (
                     "policies/returns/return_policy.txt",
-                    """NovaMart Return Policy (Updated Jan 2025)
+                    """Support Agent Return Policy (Updated Jan 2025)
 STANDARD RETURN WINDOW: Customers may return most items within 30 days of delivery for a full refund. Premium tier customers receive an extended 60-day return window.
 ELIGIBLE ITEMS: Electronics (original packaging + accessories), Clothing/Footwear (unworn, tags attached), Appliances (unused, original packaging), Books/Media (defective only).
 INELIGIBLE ITEMS: Perishable goods, Personalized/custom-made items, Digital downloads & software licenses, Final Sale items, Hazardous materials.
@@ -84,7 +84,7 @@ EXCHANGES: Direct exchanges available for clothing and footwear only.""",
             "fr": [
                 (
                     "policies/fr/returns/politique_retour.txt",
-                    """Politique de Retour NovaMart (Mise à jour Janv 2025)
+                    """Politique de Retour Support Agent (Mise à jour Janv 2025)
 DÉLAI DE RETOUR STANDARD : Les clients peuvent retourner la plupart des articles sous 30 jours après livraison pour un remboursement complet. Les clients Premium bénéficient d'un délai étendu à 60 jours.
 ARTICLES ÉLIGIBLES : Électronique (emballage d'origine + accessoires), Vêtements/Chaussures (non portés, étiquettes attachées), Électroménager (non utilisé, emballage d'origine), Livres/Médias (défectueux uniquement).
 ARTICLES NON ÉLIGIBLES : Produits périssables, articles personnalisés, téléchargements numériques et licences logicielles, articles Vente Finale, matières dangereuses.
@@ -99,14 +99,14 @@ ARTICLES ENDOMMAGÉS OU DÉFECTUEUX : Contactez le support sous 48 heures après
         },
     },
     "shipping": {
-        "kb_id": "JIQN6DFVLD",
+        "kb_id": "KB-SHIPPING-01",
         "index_name": "shipping-policy-index",
         "s3_prefix": "policies/shipping/",
         "documents": {
             "en": [
                 (
                     "policies/shipping/shipping_policy.txt",
-                    """NovaMart Shipping Policy (Updated Jan 2025)
+                    """Support Agent Shipping Policy (Updated Jan 2025)
 DOMESTIC SHIPPING OPTIONS:
 - Standard Shipping (5-7 business days): Free on orders over $50, $4.99 otherwise.
 - Expedited Shipping (2-3 business days): $9.99 (FREE for Premium tier customers).
@@ -122,7 +122,7 @@ DELIVERY ISSUES: Lost packages claim within 30 days of expected delivery. Carrie
             "fr": [
                 (
                     "policies/fr/shipping/politique_livraison.txt",
-                    """Politique de Livraison NovaMart (Mise à jour Janv 2025)
+                    """Politique de Livraison Support Agent (Mise à jour Janv 2025)
 OPTIONS DE LIVRAISON NATIONALE :
 - Livraison Standard (5 à 7 jours ouvrés) : Gratuite dès $50 d'achat, sinon $4.99.
 - Livraison Rapide / Expédiée (2 à 3 jours ouvrés) : $9.99 (GRATUITE pour les clients Premium).
@@ -138,33 +138,33 @@ COLIS PERDUS OU RETARDÉS : Réclamation possible sous 30 jours après la date d
         },
     },
     "warranty": {
-        "kb_id": "DYO8SB7L3Q",
+        "kb_id": "KB-WARRANTY-01",
         "index_name": "warranty-policy-index",
         "s3_prefix": "policies/warranty/",
         "documents": {
             "en": [
                 (
                     "policies/warranty/warranty_policy.txt",
-                    """NovaMart Warranty Policy (Updated Jan 2025)
+                    """Support Agent Warranty Policy (Updated Jan 2025)
 STANDARD WARRANTY: 1-year limited warranty against manufacturing defects on all products; Electronics carry a 2-year warranty.
 PREMIUM CUSTOMER WARRANTY: Premium tier customers receive an automatic 3-year warranty on all Electronics.
 WARRANTY COVERAGE: Covers manufacturing defects, hardware failures under normal use, defective materials.
 NOT COVERED: Accidents, misuse, negligence, normal wear and tear, water damage (unless rated waterproof), unauthorized repairs, cosmetic scratches/dents.
 WARRANTY CLAIMS: Contact support with proof of purchase + defect description; team assesses within 2 business days; repair, replace, or refund at discretion.
-EXTENDED WARRANTY: NovaMart Protection Plans available for 2 or 3 years (covers accidental damage; must be purchased within 30 days of order).""",
+EXTENDED WARRANTY: Support Agent Protection Plans available for 2 or 3 years (covers accidental damage; must be purchased within 30 days of order).""",
                 ),
                 ("policies/warranty/customer_tiers.txt", _CUSTOMER_TIERS_DOC_EN),
             ],
             "fr": [
                 (
                     "policies/fr/warranty/politique_garantie.txt",
-                    """Politique de Garantie NovaMart (Mise à jour Janv 2025)
+                    """Politique de Garantie Support Agent (Mise à jour Janv 2025)
 GARANTIE STANDARD : Garantie limitée de 1 an contre les défauts de fabrication sur tous les produits ; l'électronique bénéficie d'une garantie de 2 ans.
 GARANTIE CLIENT PREMIUM : Les clients Premium bénéficient automatiquement d'une garantie de 3 ans sur toute l'électronique.
 COUVERTURE DE LA GARANTIE : Couvre les défauts de fabrication, pannes matérielles en usage normal et matériaux défectueux.
 EXCLUSIONS : Accidents, mauvaise utilisation, négligence, usure normale, dégâts des eaux (sauf mention étanche), réparations non autorisées, rayures cosmétiques.
 RÉCLAMATION SOUS GARANTIE : Contactez le support avec preuve d'achat et description du défaut ; évaluation sous 2 jours ouvrés ; réparation, remplacement ou remboursement.
-EXTENSION DE GARANTIE : Plans de Protection NovaMart de 2 ou 3 ans (couvrent les dommages accidentels ; achat sous 30 jours après la commande).""",
+EXTENSION DE GARANTIE : Plans de Protection Support Agent de 2 ou 3 ans (couvrent les dommages accidentels ; achat sous 30 jours après la commande).""",
                 ),
                 ("policies/fr/warranty/niveaux_client.txt", _CUSTOMER_TIERS_DOC_FR),
             ],
@@ -176,7 +176,7 @@ STOPWORDS = {
     "the", "and", "for", "with", "what", "how", "are", "you", "your", "can", "does",
     "les", "des", "une", "pour", "avec", "est", "sont", "que", "qui", "dans", "sur",
     "from", "this", "that", "have", "about", "into", "their", "they", "will", "not",
-    "quel", "quels", "quelle", "quelles", "quoi", "comment", "est-ce", "novamart",
+    "quel", "quels", "quelle", "quelles", "quoi", "comment", "est-ce",
     "policy", "politique", "policies", "politiques", "what's", "tell", "explain",
     "conditions", "rules", "règles", "mon", "mes", "votre", "vos", "nos", "our",
 }

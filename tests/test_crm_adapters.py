@@ -1,7 +1,7 @@
 """
 test_crm_adapters.py
 ====================
-Tests for NovaMart's Pluggable CRM / Ticketing Adapter Architecture (Zendesk + Registry):
+Tests for Support Agent's Pluggable CRM / Ticketing Adapter Architecture (Zendesk + Registry):
   1. Plug-and-play extensibility: register & activate a custom adapter without modifying orchestrator.
   2. Zendesk Support API v2 payload contract (priority, external_id, tags, PII masking).
   3. End-to-end Escalation & > $100 HITL Refund synchronization to Zendesk sandbox + audit log.
@@ -76,7 +76,7 @@ def test_zendesk_payload_contract_and_pii_safety() -> None:
         customer_tier="Premium",
         priority="CRITICAL",
         category="FRAUD_REVIEW",
-        subject="[NovaMart CRITICAL] Fraud Review",
+        subject="[Support Agent CRITICAL] Fraud Review",
         summary="Empty box reported [REDACTED-CREDIT-CARD]",
         intent="fraud_escalation",
         emotion="angry",
@@ -120,7 +120,7 @@ def test_pluggable_custom_adapter_registration_and_dispatch(client: TestClient) 
                 provider=self.provider_name,
                 mode="sandbox",
                 external_ticket_id=f"FD-{payload.internal_ticket_id[-4:]}",
-                external_url="https://novamart.freshdesk.com/a/tickets/1",
+                external_url="https://support-agent.freshdesk.com/a/tickets/1",
                 status="SANDBOX_SYNCED",
                 raw_payload={"fd_subject": payload.subject},
             )
@@ -130,7 +130,7 @@ def test_pluggable_custom_adapter_registration_and_dispatch(client: TestClient) 
                 provider=self.provider_name,
                 mode="sandbox",
                 external_ticket_id=external_ticket_id,
-                external_url="https://novamart.freshdesk.com/a/tickets/1",
+                external_url="https://support-agent.freshdesk.com/a/tickets/1",
                 status="SANDBOX_SYNCED",
             )
 
@@ -197,14 +197,14 @@ def test_escalation_and_hitl_refund_sync_to_zendesk_and_audit(client: TestClient
     assert apr["crm_provider"] == "zendesk"
     assert apr["crm_external_id"].startswith("ZD-")
 
-    sup = _login(client, "supervisor@novamart.demo")
+    sup = _login(client, "supervisor@support-agent.demo")
     aud = client.get("/api/backoffice/audit?action=CRM_TICKET_SYNCED", headers=sup).json()["audit_logs"]
     assert len(aud) >= 1
 
 
 def test_rbac_crm_runtime_switching(client: TestClient) -> None:
-    agent = _login(client, "agent@novamart.demo")
-    sup = _login(client, "supervisor@novamart.demo")
+    agent = _login(client, "agent@support-agent.demo")
+    sup = _login(client, "supervisor@support-agent.demo")
 
     # Agent can list adapters, CANNOT switch active CRM -> 403
     list_r = client.get("/api/backoffice/crm/adapters", headers=agent)
@@ -311,6 +311,6 @@ def test_graceful_degradation_when_external_crm_fails(client: TestClient) -> Non
     assert tkt["status"] == "OPEN"
     assert tkt["crm_sync_status"] == "SYNC_FAILED_LOCAL_SAVED"
 
-    sup = _login(client, "supervisor@novamart.demo")
+    sup = _login(client, "supervisor@support-agent.demo")
     aud = client.get("/api/backoffice/audit?action=CRM_SYNC_FAILED", headers=sup).json()["audit_logs"]
     assert len(aud) >= 1

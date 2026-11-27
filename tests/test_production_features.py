@@ -2,7 +2,7 @@
 test_production_features.py
 ===========================
 End-to-end automated security, RBAC, HITL, grounding, bilingual RAG, SSE streaming,
-webhook verification, long-term memory, and observability test suite for NovaMart.
+webhook verification, long-term memory, and observability test suite for Support Agent.
 """
 
 import json
@@ -27,7 +27,7 @@ from demo_app import audit, database, gemini_orchestrator, rag_engine, server, w
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Provide an isolated FastAPI TestClient backed by a fresh temp SQLite DB."""
-    db_file = tmp_path / "test_novamart.db"
+    db_file = tmp_path / "test_support_agent.db"
     database.set_db_path(db_file)
     database.init_db()
     server.reset_rate_limit()
@@ -90,7 +90,7 @@ def test_cross_customer_isolation_blocked_and_audited(client: TestClient) -> Non
     assert "Running Shoes" not in d2["response"]
 
     # Must be immutably recorded in audit_log
-    sup_headers = _login(client, "supervisor@novamart.demo")
+    sup_headers = _login(client, "supervisor@support-agent.demo")
     aud = client.get("/api/backoffice/audit?action=CROSS_CUSTOMER_ACCESS_DENIED", headers=sup_headers)
     assert aud.status_code == 200
     assert len(aud.json()["audit_logs"]) >= 2
@@ -111,7 +111,7 @@ def test_refund_threshold_hitl_and_rbac(client: TestClient) -> None:
     assert d_auto["refund_approval"] is not None
     assert d_auto["refund_approval"]["status"] == "AUTO_APPROVED"
     assert d_auto["refund_approval"]["decided_by"] == "SYSTEM_AUTO"
-    assert "novamart.example.com/returns/label/" in d_auto["response"]
+    assert "support-agent.example.com/returns/label/" in d_auto["response"]
 
     # Pending supervisor approval > $100: CUST-001 returning ORD-27176 ($149.99)
     cust1_headers = _login(client, "CUST-001")
@@ -126,17 +126,17 @@ def test_refund_threshold_hitl_and_rbac(client: TestClient) -> None:
     assert apr is not None
     assert apr["status"] == "PENDING_APPROVAL"
     assert apr["amount"] == 149.99
-    assert "novamart.example.com/returns/label/" not in d_pending["response"]
+    assert "support-agent.example.com/returns/label/" not in d_pending["response"]
     approval_id = apr["approval_id"]
 
     # RBAC check: customer and support agent CANNOT approve refunds or read audit logs -> 403
-    agent_headers = _login(client, "agent@novamart.demo")
+    agent_headers = _login(client, "agent@support-agent.demo")
     assert client.post(f"/api/backoffice/refunds/{approval_id}/approve", headers=cust1_headers, json={}).status_code == 403
     assert client.post(f"/api/backoffice/refunds/{approval_id}/approve", headers=agent_headers, json={}).status_code == 403
     assert client.get("/api/backoffice/audit", headers=agent_headers).status_code == 403
 
     # Supervisor approves -> 200 OK + audit entry
-    sup_headers = _login(client, "supervisor@novamart.demo")
+    sup_headers = _login(client, "supervisor@support-agent.demo")
     r_sup = client.post(
         f"/api/backoffice/refunds/{approval_id}/approve",
         headers=sup_headers,
@@ -161,7 +161,7 @@ def test_supervisor_can_reject_pending_refund(client: TestClient) -> None:
     approval_id = r.json()["refund_approval"]["approval_id"]
     assert r.json()["refund_approval"]["status"] == "PENDING_APPROVAL"
 
-    sup_headers = _login(client, "supervisor@novamart.demo")
+    sup_headers = _login(client, "supervisor@support-agent.demo")
     rej = client.post(
         f"/api/backoffice/refunds/{approval_id}/reject",
         headers=sup_headers,
@@ -198,7 +198,7 @@ def test_escalations_and_backoffice_resolution(client: TestClient) -> None:
     r_low = client.post(
         "/api/chat",
         headers=cust2_headers,
-        json={"message": "What is NovaMart's policy on cryptocurrency staking and orbital moon hotels?"},
+        json={"message": "What is Support Agent's policy on cryptocurrency staking and orbital moon hotels?"},
     )
     assert r_low.status_code == 200
     d_low = r_low.json()
@@ -206,7 +206,7 @@ def test_escalations_and_backoffice_resolution(client: TestClient) -> None:
     assert d_low["escalation_ticket"] is not None
 
     # Agent can view & resolve tickets in Back-Office
-    agent_headers = _login(client, "agent@novamart.demo")
+    agent_headers = _login(client, "agent@support-agent.demo")
     tlist = client.get("/api/backoffice/tickets", headers=agent_headers)
     assert tlist.status_code == 200
     assert len(tlist.json()["tickets"]) >= 2
@@ -235,7 +235,7 @@ def test_audit_log_append_only_and_pii_masked(client: TestClient) -> None:
         },
     )
 
-    sup_headers = _login(client, "supervisor@novamart.demo")
+    sup_headers = _login(client, "supervisor@support-agent.demo")
     logs = client.get("/api/backoffice/audit?limit=50", headers=sup_headers).json()["audit_logs"]
     serialized = json.dumps(logs)
     for raw_pii in ("4111-2222-3333-4444", "123-45-6789", "secret.alice@example.com", "+228 90 12 34 56"):
@@ -259,7 +259,7 @@ def test_audit_log_append_only_and_pii_masked(client: TestClient) -> None:
 
 def test_grounding_check_blocks_hallucination_and_supports_bilingual_rag(client: TestClient) -> None:
     rag_en = rag_engine.search_all_policies_parallel("Premium return and warranty policy", language="en")
-    bad = gemini_orchestrator.check_grounding("NovaMart gives 999-day returns and $777 bonus!", rag_en)
+    bad = gemini_orchestrator.check_grounding("Support Agent gives 999-day returns and $777 bonus!", rag_en)
     assert bad["grounded"] is False
     assert "999" in bad.get("reason", "")
 

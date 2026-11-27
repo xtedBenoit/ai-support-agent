@@ -1,7 +1,7 @@
 """
 config.py
 =========
-Central configuration for the Udacity AgentCore project.
+Central configuration for the Support Agent AWS AgentCore deployment.
 Reads resource names and ARNs from CloudFormation stack exports to avoid
 hard-coded AWS resource identifiers.
 
@@ -26,7 +26,7 @@ load_dotenv()
 # REGION & PROJECT SETTINGS
 # ─────────────────────────────────────────────
 AWS_REGION   = os.environ.get('AWS_REGION', 'us-east-1')
-PROJECT_NAME = os.environ.get('PROJECT_NAME', 'udacity-agentcore')
+PROJECT_NAME = os.environ.get('PROJECT_NAME', 'support-agent')
 
 # ─────────────────────────────────────────────
 # FOUNDATION MODELS
@@ -75,7 +75,7 @@ def _load_cf_exports() -> dict:
     if not any(name.startswith(f"{PROJECT_NAME}-") for name in exports):
         raise ConfigError(
             f"No CloudFormation exports found for stack '{PROJECT_NAME}' in {AWS_REGION}. "
-            f"Deploy infrastructure/starter_stack.yaml (stack name '{PROJECT_NAME}') first."
+            f"Deploy infrastructure/cloudformation_stack.yaml (stack name '{PROJECT_NAME}') first."
         )
     _exports_cache = exports
     return exports
@@ -148,7 +148,7 @@ _LAZY = {
     # S3 (policy documents + deployment artifacts)
     'POLICY_BUCKET':        lambda: _get('PolicyBucket'),
 
-    # S3 Vectors (Knowledge Base backing store - Task 5)
+    # S3 Vectors (Knowledge Base backing store)
     'VECTOR_STORE_BUCKET':  lambda: _get('VectorBucket'),
     'VECTOR_STORE_BUCKET_ARN': lambda: _get('VectorBucketArn'),
     'RETURNS_VECTOR_INDEX':  lambda: _get('ReturnsVectorIndex'),
@@ -161,12 +161,12 @@ _LAZY = {
     # CloudWatch
     'AGENT_LOG_GROUP':      lambda: _get('AgentLogGroup'),
 
-    # Bedrock Knowledge Base IDs (Task 5) - .env first, CloudFormation export second
+    # Bedrock Knowledge Base IDs - .env first, CloudFormation export second
     'RETURNS_KB_ID':        lambda: _get_kb_id('ReturnsKbId',  'RETURNS_KB_ID'),
     'SHIPPING_KB_ID':       lambda: _get_kb_id('ShippingKbId', 'SHIPPING_KB_ID'),
     'WARRANTY_KB_ID':       lambda: _get_kb_id('WarrantyKbId', 'WARRANTY_KB_ID'),
 
-    # Task 3: Guardrail - .env first (printed by the deploy command), export second
+    # Guardrail - .env first (printed by the deploy command), export second
     'GUARDRAIL_ID':         lambda: _get_optional_export('GuardrailId',      'GUARDRAIL_ID'),
     'GUARDRAIL_VERSION':    lambda: _get_optional_export('GuardrailVersion', 'GUARDRAIL_VERSION'),
 }
@@ -186,23 +186,19 @@ def __getattr__(name: str):
 # DEPLOYED RESOURCE VALUES
 # ─────────────────────────────────────────────
 
-# Task 3: Filled in after deploying AgentCore Runtime
+# Filled in after deploying AgentCore Runtime
 AGENTCORE_RUNTIME_ARN = os.environ.get('AGENTCORE_RUNTIME_ARN', '')
 
-# Task 3: AgentCore CLI project (agentcore/agentcore.json) - the CLI names the
-# deployed runtime "<project name>_<agent name>". Keep these in sync with the
-# "name" fields in agentcore/agentcore.json.
-AGENTCORE_PROJECT_NAME = 'udacity'             # agentcore.json  -> "name"
-AGENTCORE_AGENT_NAME   = 'agentcore_runtime'   # agentcore.json  -> runtimes[0].name
-
-# Task 3: AgentCore Runtime name as created by the CLI (underscores - AgentCore
-# does not allow hyphens) -> udacity_agentcore_runtime
+# AgentCore Runtime name as created by the CLI (underscores - AgentCore
+# does not allow hyphens) -> support_agent_agentcore_runtime
+AGENTCORE_PROJECT_NAME = 'support_agent'
+AGENTCORE_AGENT_NAME   = 'agentcore_runtime'
 AGENTCORE_RUNTIME_NAME = f"{AGENTCORE_PROJECT_NAME}_{AGENTCORE_AGENT_NAME}"
 
 # CloudFormation stack the CLI deploys the runtime with (AgentCore-<project>-<target>)
-AGENTCORE_STACK_NAME = f"AgentCore-{AGENTCORE_PROJECT_NAME}-default"
+AGENTCORE_STACK_NAME = f"AgentCore-{AGENTCORE_PROJECT_NAME.replace('_', '-')}-default"
 
-# Task 4: AgentCore Memory name (underscores - AgentCore does not allow hyphens)
+# AgentCore Memory name (underscores - AgentCore does not allow hyphens)
 MEMORY_NAMESPACE = f"{PROJECT_NAME}-memory"
 MEMORY_NAME      = MEMORY_NAMESPACE.replace('-', '_')
 
@@ -231,7 +227,7 @@ def print_config():
             return f"ERROR: {exc}"
 
     print("\n" + "="*60)
-    print("  Udacity AgentCore Project Configuration")
+    print("  Support Agent AWS Configuration")
     print("="*60)
     _display("Region:",              AWS_REGION)
     _display("Account ID:",          _resolve('ACCOUNT_ID'))

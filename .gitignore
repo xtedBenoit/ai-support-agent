@@ -14,38 +14,22 @@ __pycache__/
 .env
 .env.*
 !.env.example
-demo_app/novamart_demo.db
-NovaMart_MultiAgent_Capstone_Submission.zip
+demo_app/*.db
+demo_app/*.db-*
+*.zip
+*.zip.local
 
 # ─────────────────────────────────────────────
 # Claude Code session data
 # ─────────────────────────────────────────────
 .claude/
 
-# ─────────────────────────────────────────────
 # Test / runtime artifacts
-# ─────────────────────────────────────────────
 payload.json
 response.json
 build/
-
-# ─────────────────────────────────────────────
-# AgentCore CLI (agentcore deploy) artifacts
-# ─────────────────────────────────────────────
-agentcore/.cli/logs/
-agentcore/.cache/
-agentcore/agentcore_runtime/
-agentcore/*.zip
-agentcore/.env
-demo_app/novamart_demo.db
-NovaMart_MultiAgent_Capstone_Submission.zip.local
-agentcore/cdk/node_modules/
-agentcore/cdk/cdk.out/
-agentcore/cdk/dist/
-
-# Local environments and distribution leftovers
+.pytest_cache/
 .venv/
 venv/
 _to_delete/
 .DS_Store
-agentcore/.cli/

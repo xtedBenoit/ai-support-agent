@@ -198,15 +198,15 @@ def build_dataset() -> List[Dict[str, Any]]:
         "What is the return policy window for Standard and Premium tiers?",
         "How much does shipping cost and when is expedited shipping free?",
         "What is the electronics warranty policy for Standard vs Premium?",
-        "How do I qualify for NovaMart Premium tier benefits?",
-        "What are the return and refund policy timelines at NovaMart?",
+        "How do I qualify for Support Agent Premium tier benefits?",
+        "What are the return and refund policy timelines at Support Agent?",
     ]
     fr_policy_queries = [
         "Quels sont les avantages retour, livraison et garantie pour les clients Premium ?",
         "Quel est le délai de retour pour les clients Standard et Premium ?",
         "Quels sont les frais de livraison et quand la livraison rapide est-elle gratuite ?",
         "Quelle est la politique de garantie électronique Standard et Premium ?",
-        "Comment obtenir le statut client Premium chez NovaMart ?",
+        "Comment obtenir le statut client Premium chez Support Agent ?",
         "Quelle est votre politique de retour et remboursement ?",
     ]
     cids = ["CUST-001", "CUST-002", "CUST-003", "CUST-004"]

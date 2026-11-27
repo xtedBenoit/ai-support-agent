@@ -1,4 +1,4 @@
-name: NovaMart Enterprise Eval & Security CI Gate
+name: Support Agent Eval & Security CI Gate
 
 on:
   push:
@@ -40,5 +40,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novamart-eval-report
+          name: support-agent-eval-report
           path: eval/latest_report.json

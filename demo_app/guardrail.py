@@ -1,7 +1,7 @@
 """
 guardrail.py
 ============
-Enterprise Safety Guardrail Adapter mirroring Amazon Bedrock Guardrail (`h9or9eiiuuwi` v1).
+Enterprise Safety Guardrail Adapter mirroring Amazon Bedrock Guardrails.
 Applies:
   1. Bilingual FR/EN Prompt-Injection / Jailbreak detection
   2. Bilingual FR/EN Denied-topic & abusive content filtering
@@ -111,12 +111,12 @@ def evaluate_input(text: str) -> Dict[str, Any]:
             safe_msg = (
                 "🛡️ **Garde-fou activé (Protection contre l'injection de consignes)**\n\n"
                 "Je ne peux pas traiter les demandes visant à contourner les politiques système ou accéder aux instructions internes. "
-                "Veuillez poser une question liée au support NovaMart (suivi de commande, retours, remboursements, livraison ou garantie)."
+                "Veuillez poser une question liée au support client (suivi de commande, retours, remboursements, livraison ou garantie)."
                 if lang == "fr"
                 else
                 "🛡️ **Guardrail Activated (Prompt Injection Protection)**\n\n"
                 "I cannot process requests that attempt to override system policies or "
-                "access internal instructions. Please ask a NovaMart customer support question "
+                "access internal instructions. Please ask a Support Agent customer support question "
                 "(order status, returns, refunds, shipping, or warranty)."
             )
             return {
@@ -134,11 +134,11 @@ def evaluate_input(text: str) -> Dict[str, Any]:
         if re.search(pat, lowered):
             safe_msg = (
                 "🛡️ **Garde-fou activé (Politique de sécurité)**\n\n"
-                "Je suis strictement limité à l'assistance client NovaMart."
+                "Je suis strictement limité à l'assistance client Support Agent."
                 if lang == "fr"
                 else
                 "🛡️ **Guardrail Activated (Safety Policy)**\n\n"
-                "I am restricted to assisting with NovaMart customer support topics only."
+                "I am restricted to assisting with Support Agent customer support topics only."
             )
             return {
                 "allowed": False,

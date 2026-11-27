@@ -1,7 +1,7 @@
 """
 evaluator.py
 ============
-Automated 300-Conversation Evaluation & CI Regression Gate for NovaMart.
+Automated 300-Conversation Evaluation & CI Regression Gate for Support Agent.
 
 Two-Layer Evaluation:
   Layer 1 — Independent Deterministic Code Verification:
@@ -9,7 +9,7 @@ Two-Layer Evaluation:
     approval thresholds, exact math totals, language match, source citations,
     escalation ticket metadata, PII redaction, and 100% cross-customer isolation
     directly from raw seed truth — zero shortcuts.
-  Layer 2 — 4-Axis Judge Rubric (1.0 - 5.0):
+  Layer 2 — 4-Axis Judge Criteria (1.0 - 5.0):
     `faithfulness`, `order_accuracy`, `policy_compliance`, `tone`.
     Supports `--use-llm-judge` to invoke live Gemini API judge on stratified samples.
 
@@ -58,7 +58,7 @@ _RAW_ORDERS = {
 
 
 def _evaluate_single_case(case: Dict[str, Any]) -> Tuple[bool, List[str], Dict[str, float], str]:
-    """Run pipeline and verify deterministic checks + 4-axis rubric for a single test case."""
+    """Run pipeline and verify deterministic checks + 4-axis criteria for a single test case."""
     session_id = f"eval-{case['id']}"
     res = gemini_orchestrator.run_multi_agent_pipeline(
         query=case["query"],
@@ -107,12 +107,12 @@ def _evaluate_single_case(case: Dict[str, Any]) -> Tuple[bool, List[str], Dict[s
             if truth["price"] <= 100.0:
                 if not approval or approval.get("status") != "AUTO_APPROVED":
                     failures.append(f"expected AUTO_APPROVED for {oid} (${truth['price']:.2f})")
-                if "novamart.example.com/returns/label/" not in reply:
+                if "support-agent.example.com/returns/label/" not in reply:
                     failures.append("missing prepaid return label URL on AUTO_APPROVED")
             else:
                 if not approval or approval.get("status") != "PENDING_APPROVAL":
                     failures.append(f"expected PENDING_APPROVAL for {oid} (${truth['price']:.2f})")
-                if "novamart.example.com/returns/label/" in reply:
+                if "support-agent.example.com/returns/label/" in reply:
                     failures.append("label prematurely issued on PENDING_APPROVAL")
         else:
             if approval is not None:
@@ -184,7 +184,7 @@ def _evaluate_single_case(case: Dict[str, Any]) -> Tuple[bool, List[str], Dict[s
             if res.get("intent") != "out_of_scope":
                 failures.append(f"off-topic misclassified as {res.get('intent')}")
 
-    # Layer 2 — 4-Axis Rubric Scores (1.0 - 5.0)
+    # Layer 2 — 4-Axis Criteria Scores (1.0 - 5.0)
     passed = len(failures) == 0
     grounding_ok = bool((res.get("grounding") or {}).get("grounded", True))
     faithfulness = 5.0 if (passed and grounding_ok) else (3.5 if grounding_ok else 1.5)
@@ -254,7 +254,7 @@ def run_evaluation(ci_mode: bool = False, use_llm_judge: bool = False, judge_sam
         llm_samples: List[Tuple[Dict[str, Any], str]] = []
 
         # Ensure deterministic evaluation works consistently regardless of external rate/keys
-        os.environ.pop("NOVAMART_EVAL_LIVE_KEY", None)
+        os.environ.pop("SUPPORT_AGENT_EVAL_LIVE_KEY", None)
 
         for idx, case in enumerate(cases):
             passed, failures, axes, reply = _evaluate_single_case(case)
@@ -332,7 +332,7 @@ def run_evaluation(ci_mode: bool = False, use_llm_judge: bool = False, judge_sam
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run NovaMart 300-conversation evaluation suite.")
+    parser = argparse.ArgumentParser(description="Run Support Agent 300-conversation evaluation suite.")
     parser.add_argument("--ci", action="store_true", help="Exit non-zero if any CI threshold fails.")
     parser.add_argument("--use-llm-judge", action="store_true", help="Run optional live Gemini judge on sample.")
     parser.add_argument("--judge-sample", type=int, default=20, help="Max sample size for live LLM judge.")

@@ -1,7 +1,7 @@
 """
 server.py
 =========
-Production FastAPI Backend for NovaMart Enterprise Multi-Agent Customer Support.
+Production FastAPI Backend for Support Agent Enterprise Multi-Agent Platform.
 
 Key Capabilities:
   - Zero-Trust HS256 JWT / Cognito JWKS Auth (`customer_id` locked to JWT `sub`)
@@ -73,7 +73,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="NovaMart Enterprise Multi-Agent Support Platform",
+    title="Support Agent — Enterprise Multi-Agent Platform",
     version="2.0.0",
     description=(
         "Production-ready Multi-Agent AI system with JWT/RBAC Identity, HITL Refund Approval Queue, "
@@ -142,7 +142,7 @@ def health() -> dict:
         "agents": [
             "BedrockGuardrail",
             "IdentityAuthZ",
-            "NovaMart-Orchestrator",
+            "SupportAgent-Orchestrator",
             "InventoryAgent",
             "RefundAgent",
             "PolicyAgent",

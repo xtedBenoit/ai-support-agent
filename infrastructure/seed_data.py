@@ -21,7 +21,7 @@ import sys
 from datetime import datetime, timedelta
 
 AWS_REGION   = os.environ.get('AWS_REGION', 'us-east-1')
-PROJECT_NAME = os.environ.get('PROJECT_NAME', 'udacity-agentcore')
+PROJECT_NAME = os.environ.get('PROJECT_NAME', 'support-agent')
 
 dynamodb = boto3.resource('dynamodb', region_name=AWS_REGION)
 s3       = boto3.client('s3', region_name=AWS_REGION)
@@ -37,7 +37,7 @@ def _policy_bucket() -> str:
                 return export['Value']
     sys.exit(
         f"ERROR: CloudFormation export '{wanted}' not found in {AWS_REGION}. "
-        f"Deploy infrastructure/starter_stack.yaml as stack '{PROJECT_NAME}' first."
+        f"Deploy infrastructure/cloudformation_stack.yaml as stack '{PROJECT_NAME}' first."
     )
 
 
@@ -137,12 +137,12 @@ def generate_orders():
 # expedited shipping, warranty lengths), so we store it once and upload it to
 # all three KB subdirectories below.
 _CUSTOMER_TIERS_CONTENT = """
-NovaMart Customer Tier Program
+Support Agent Customer Tier Program
 ================================
 Last Updated: January 2025
 
 TIER OVERVIEW
-NovaMart offers two customer tiers: Standard and Premium.
+Support Agent offers two customer tiers: Standard and Premium.
 
 STANDARD TIER
 - Default tier for all new customers
@@ -178,7 +178,7 @@ they will be moved back to Standard tier with 30 days notice.
 #   Warranty KB → policies/warranty/
 POLICY_DOCUMENTS = {
     "returns/return_policy.txt": """
-NovaMart Return Policy
+Support Agent Return Policy
 =======================
 Last Updated: January 2025
 
@@ -221,11 +221,11 @@ Direct exchanges are available for clothing and footwear. All other exchanges
 must be processed as a return followed by a new purchase.
 
 CONTACT
-For return assistance: support@novamart.example.com | 1-800-NOVA-456
+For return assistance: support@support-agent.example.com | 1-800-555-0199
 """,
 
     "shipping/shipping_policy.txt": """
-NovaMart Shipping Policy
+Support Agent Shipping Policy
 =========================
 Last Updated: January 2025
 
@@ -247,7 +247,7 @@ Orders are not processed on federal holidays.
 
 TRACKING
 A tracking number is emailed within 24 hours of shipment.
-Track your order at novamart.example.com/track or via the carrier's website.
+Track your order at support-agent.example.com/track or via the carrier's website.
 
 DELIVERY ISSUES
 Lost packages: File a claim within 30 days of expected delivery date.
@@ -259,12 +259,12 @@ Premium tier customers receive free expedited shipping on all orders.
 """,
 
     "warranty/warranty_policy.txt": """
-NovaMart Warranty Policy
+Support Agent Warranty Policy
 ==========================
 Last Updated: January 2025
 
 STANDARD WARRANTY
-All NovaMart products come with a 1-year limited warranty against manufacturing defects.
+All Support Agent products come with a 1-year limited warranty against manufacturing defects.
 Electronics carry a 2-year warranty.
 
 WARRANTY COVERAGE
@@ -287,7 +287,7 @@ To file a warranty claim:
 3. If approved, we will repair, replace, or refund at our discretion.
 
 EXTENDED WARRANTY
-NovaMart Protection Plans are available for 2 or 3 years of additional coverage.
+Support Agent Protection Plans are available for 2 or 3 years of additional coverage.
 Plans cover accidental damage in addition to manufacturing defects.
 Purchase within 30 days of product purchase for eligibility.
 
@@ -341,7 +341,7 @@ def upload_policy_documents(bucket: str):
 
 if __name__ == '__main__':
     print("=" * 50)
-    print("Udacity AgentCore Project - Data Seeding")
+    print("Support Agent - AWS Data Seeding")
     print("=" * 50)
 
     policy_bucket = _policy_bucket()

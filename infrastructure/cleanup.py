@@ -1,13 +1,13 @@
 """
 cleanup.py
 ==========
-Remove EVERYTHING the NovaMart project created in the AWS account, in
+Remove EVERYTHING the Support Agent project created in the AWS account, in
 dependency order, so the account is back to its pre-project state:
 
   1. Bedrock Knowledge Bases (+ data sources) and the service roles/policies the
      console wizard created for them  (AmazonBedrockExecutionRoleForKnowledgeBase_*)
   2. The AgentCore CLI stack that holds the AgentCore Runtime
-     (AgentCore-udacity-default, created by `agentcore deploy`), Memory,
+     (AgentCore-support-agent-default, created by `agentcore deploy`), Memory,
      workload identity (and the optional Gateway). The shared CDK bootstrap
      stack (CDKToolkit) is left in place.
   3. Bedrock Guardrail (all versions)
@@ -43,9 +43,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
 
 REGION  = config.AWS_REGION
-PREFIX  = config.PROJECT_NAME                     # udacity-agentcore
-KB_NAME_PREFIX = 'novamart-'                      # novamart-returns-policy-kb, ...
-TS_POLICY_NAME = 'NovaMartTransactionSearchXRayAccess'
+PREFIX  = config.PROJECT_NAME                     # support-agent
+KB_NAME_PREFIX = 'support-agent-'                 # support-agent-returns-policy-kb, ...
+TS_POLICY_NAME = 'SupportAgentTransactionSearchXRayAccess'
 
 DRY = True
 FOUND = 0
@@ -205,7 +205,7 @@ def cleanup_agentcore():
             act(f"workload identity {wi['name']}",
                 lambda n=wi['name']: ctl.delete_workload_identity(name=n))
     for gw in safe(lambda: ctl.list_gateways().get('items', []), []):
-        if gw['name'].startswith('novamart-support-'):
+        if gw['name'].startswith('support-agent-gw-'):
             gid = gw['gatewayId']
             for t in safe(lambda: ctl.list_gateway_targets(gatewayIdentifier=gid).get('items', []), []):
                 act(f"gateway target {t['name']}",
@@ -344,7 +344,7 @@ def disable_transaction_search():
 # ─────────────────────────── main ───────────────────────────
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(description="Delete every AWS resource the NovaMart project created.")
+    ap = argparse.ArgumentParser(description="Delete every AWS resource the Support Agent project created.")
     ap.add_argument('--yes', action='store_true', help='actually delete (default: dry run)')
     ap.add_argument('--disable-transaction-search', action='store_true',
                     help='also switch CloudWatch Transaction Search off and remove its resource policy')

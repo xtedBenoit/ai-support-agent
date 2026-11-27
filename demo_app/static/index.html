@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NovaMart Enterprise Multi-Agent AI Platform | Production Console</title>
+  <title>Support Agent Enterprise Multi-Agent AI Platform | Production Console</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body { background: #020617; color: #e2e8f0; font-family: Inter, system-ui, -apple-system, sans-serif; }
@@ -28,11 +28,11 @@
     <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-3">
         <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-indigo-500 via-emerald-500 to-cyan-500 flex items-center justify-center font-bold text-white shadow-lg">
-          NM
+          SA
         </div>
         <div>
           <h1 class="text-sm sm:text-base font-bold text-white tracking-tight">
-            NovaMart Enterprise Multi-Agent Platform <span class="text-xs font-normal text-emerald-400">v2.0</span>
+            Support Agent Enterprise Multi-Agent Platform <span class="text-xs font-normal text-emerald-400">v2.0</span>
           </h1>
           <p class="text-[11px] text-slate-400">
             JWT Zero-Trust &bull; HITL Refunds ($100) &bull; FR/EN Parallel RAG &bull; Grounding Check &bull; Audit Log &bull; SSE
@@ -180,7 +180,7 @@
 
         <div id="chatLog" class="flex-1 overflow-y-auto p-4 space-y-3 text-sm">
           <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 text-slate-300">
-            <p class="font-semibold text-white mb-1">NovaMart Support IA — Prêt pour la Production 👋</p>
+            <p class="font-semibold text-white mb-1">Support Agent Support IA — Prêt pour la Production 👋</p>
             <p class="text-xs text-slate-400 leading-relaxed">
               Votre identité est scellée dans un jeton <strong>JWT HS256</strong>. Testez le streaming SSE en temps réel,
               les remboursements avec validation superviseur (<code>&gt; $100</code>), l'isolation inter-clients ou le support bilingue FR/EN.
@@ -225,14 +225,14 @@
             <!-- Edges -->
             <line id="edge-Client-BedrockGuardrail" x1="65" y1="155" x2="132" y2="155" class="edge-idle" />
             <line id="edge-BedrockGuardrail-IdentityAuthZ" x1="170" y1="130" x2="215" y2="62" class="edge-idle" />
-            <line id="edge-BedrockGuardrail-NovaMart-Orchestrator" x1="208" y1="155" x2="270" y2="155" class="edge-idle" />
+            <line id="edge-BedrockGuardrail-SupportAgent-Orchestrator" x1="208" y1="155" x2="270" y2="155" class="edge-idle" />
 
-            <line id="edge-NovaMart-Orchestrator-InventoryAgent" x1="360" y1="135" x2="430" y2="45" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-RefundAgent" x1="360" y1="145" x2="430" y2="102" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-PolicyAgent" x1="360" y1="155" x2="430" y2="162" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-EscalationAgent" x1="360" y1="162" x2="430" y2="214" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-CalculatorTool" x1="360" y1="168" x2="430" y2="256" class="edge-idle" />
-            <line id="edge-NovaMart-Orchestrator-CommunicationAgent" x1="360" y1="175" x2="430" y2="300" class="edge-idle" />
+            <line id="edge-SupportAgent-Orchestrator-InventoryAgent" x1="360" y1="135" x2="430" y2="45" class="edge-idle" />
+            <line id="edge-SupportAgent-Orchestrator-RefundAgent" x1="360" y1="145" x2="430" y2="102" class="edge-idle" />
+            <line id="edge-SupportAgent-Orchestrator-PolicyAgent" x1="360" y1="155" x2="430" y2="162" class="edge-idle" />
+            <line id="edge-SupportAgent-Orchestrator-EscalationAgent" x1="360" y1="162" x2="430" y2="214" class="edge-idle" />
+            <line id="edge-SupportAgent-Orchestrator-CalculatorTool" x1="360" y1="168" x2="430" y2="256" class="edge-idle" />
+            <line id="edge-SupportAgent-Orchestrator-CommunicationAgent" x1="360" y1="175" x2="430" y2="300" class="edge-idle" />
 
             <line id="edge-PolicyAgent-KnowledgeBase:returns" x1="518" y1="150" x2="565" y2="112" class="edge-idle" />
             <line id="edge-PolicyAgent-KnowledgeBase:shipping" x1="518" y1="162" x2="565" y2="162" class="edge-idle" />
@@ -257,7 +257,7 @@
             </g>
 
             <g transform="translate(268, 128)">
-              <rect id="node-NovaMart-Orchestrator" width="94" height="54" rx="10" class="node-idle" />
+              <rect id="node-SupportAgent-Orchestrator" width="94" height="54" rx="10" class="node-idle" />
               <text x="47" y="24" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">Orchestrator</text>
               <text x="47" y="38" text-anchor="middle" fill="#a5b4fc" font-size="8">Router + Conf</text>
             </g>
@@ -347,15 +347,15 @@
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
-        <button onclick="loginStaff('agent@novamart.demo')" id="staffBtn-agent"
+        <button onclick="loginStaff('agent@support-agent.demo')" id="staffBtn-agent"
                 class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">
           👤 Agent (`403` sur Approve)
         </button>
-        <button onclick="loginStaff('supervisor@novamart.demo')" id="staffBtn-supervisor"
+        <button onclick="loginStaff('supervisor@support-agent.demo')" id="staffBtn-supervisor"
                 class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 text-white font-semibold transition">
           👔 Superviseur (HITL OK)
         </button>
-        <button onclick="loginStaff('admin@novamart.demo')" id="staffBtn-admin"
+        <button onclick="loginStaff('admin@support-agent.demo')" id="staffBtn-admin"
                 class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">
           👑 Admin
         </button>
@@ -536,7 +536,7 @@
       });
       if (tab === 'backoffice') {
         if (!staffJwt) {
-          loginStaff('supervisor@novamart.demo');
+          loginStaff('supervisor@support-agent.demo');
         } else {
           refreshBackOffice();
         }
@@ -549,16 +549,16 @@
     // ── BYOK ───────────────────────────────────────────────────────────────
     function toggleByok() {
       document.getElementById('byokDrawer').classList.toggle('hidden');
-      document.getElementById('byokInput').value = localStorage.getItem('novamart_gemini_key') || '';
+      document.getElementById('byokInput').value = localStorage.getItem('support_agent_gemini_key') || '';
     }
     function saveByok() {
       const k = document.getElementById('byokInput').value.trim();
-      if (k) localStorage.setItem('novamart_gemini_key', k);
+      if (k) localStorage.setItem('support_agent_gemini_key', k);
       toggleByok();
       loadHealth();
     }
     function clearByok() {
-      localStorage.removeItem('novamart_gemini_key');
+      localStorage.removeItem('support_agent_gemini_key');
       document.getElementById('byokInput').value = '';
       toggleByok();
       loadHealth();
@@ -568,7 +568,7 @@
       try {
         const res = await fetch('/api/health');
         const data = await res.json();
-        const hasLocalKey = Boolean(localStorage.getItem('novamart_gemini_key'));
+        const hasLocalKey = Boolean(localStorage.getItem('support_agent_gemini_key'));
         const badge = document.getElementById('modeBadge');
         if (data.mode === 'GEMINI_LIVE' || hasLocalKey) {
           badge.textContent = `● GEMINI LIVE (${data.model})`;
@@ -761,7 +761,7 @@
           'Content-Type': 'application/json',
           Authorization: `Bearer ${customerJwt}`,
         };
-        const byok = localStorage.getItem('novamart_gemini_key');
+        const byok = localStorage.getItem('support_agent_gemini_key');
         if (byok) headers['X-Gemini-Key'] = byok;
 
         // Strictly NO customer_id in body — extracted exclusively from Bearer JWT sub on server!

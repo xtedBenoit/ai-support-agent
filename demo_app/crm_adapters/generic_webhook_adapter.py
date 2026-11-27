@@ -34,7 +34,7 @@ class GenericWebhookCRMAdapter(CRMAdapter):
         return os.getenv("GENERIC_CRM_WEBHOOK_URL", "").strip()
 
     def _secret(self) -> str:
-        return os.getenv("GENERIC_CRM_WEBHOOK_SECRET", "novamart-generic-crm-secret")
+        return os.getenv("GENERIC_CRM_WEBHOOK_SECRET", "support-agent-generic-crm-secret")
 
     def _sign_hex(self, raw_body: bytes) -> str:
         digest = hmac.new(self._secret().encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
@@ -57,7 +57,7 @@ class GenericWebhookCRMAdapter(CRMAdapter):
                     content=raw,
                     headers={
                         "Content-Type": "application/json",
-                        "X-NovaMart-CRM-Signature": self._sign_hex(raw),
+                        "X-SupportAgent-CRM-Signature": self._sign_hex(raw),
                     },
                 )
                 resp.raise_for_status()
@@ -77,7 +77,7 @@ class GenericWebhookCRMAdapter(CRMAdapter):
             provider=self.provider_name,
             mode="sandbox",
             external_ticket_id=ext_id,
-            external_url=f"https://crm-webhook.novamart.example.com/tickets/{ext_id}",
+            external_url=f"https://crm-webhook.support-agent.example.com/tickets/{ext_id}",
             status="SANDBOX_SYNCED",
             raw_payload=envelope,
         )
@@ -105,7 +105,7 @@ class GenericWebhookCRMAdapter(CRMAdapter):
                     content=raw,
                     headers={
                         "Content-Type": "application/json",
-                        "X-NovaMart-CRM-Signature": self._sign_hex(raw),
+                        "X-SupportAgent-CRM-Signature": self._sign_hex(raw),
                     },
                 )
                 resp.raise_for_status()
@@ -122,19 +122,19 @@ class GenericWebhookCRMAdapter(CRMAdapter):
             provider=self.provider_name,
             mode="sandbox",
             external_ticket_id=external_ticket_id,
-            external_url=f"https://crm-webhook.novamart.example.com/tickets/{external_ticket_id}",
+            external_url=f"https://crm-webhook.support-agent.example.com/tickets/{external_ticket_id}",
             status="SANDBOX_SYNCED",
             raw_payload=envelope,
         )
 
     def verify_webhook_signature(self, raw_body: bytes, headers: Dict[str, str]) -> bool:
-        sig = get_header_ci(headers, "X-NovaMart-CRM-Signature")
+        sig = get_header_ci(headers, "X-SupportAgent-CRM-Signature")
         if not sig:
             return False
         return hmac.compare_digest(self._sign_hex(raw_body), sig)
 
     def compute_test_webhook_headers(self, raw_body: bytes) -> Dict[str, str]:
-        return {"X-NovaMart-CRM-Signature": self._sign_hex(raw_body)}
+        return {"X-SupportAgent-CRM-Signature": self._sign_hex(raw_body)}
 
     def parse_webhook_event(self, payload: Dict[str, Any]) -> CRMWebhookEvent:
         ext_id = str(payload.get("external_ticket_id") or payload.get("ticket_id") or "") or None

@@ -1,5 +1,5 @@
 """
-Pluggable CRM / Ticketing Adapter Architecture for NovaMart.
+Pluggable CRM / Ticketing Adapter Architecture for Support Agent.
 """
 
 from demo_app.crm_adapters.base import (

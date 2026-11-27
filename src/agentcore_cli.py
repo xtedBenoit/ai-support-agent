@@ -189,7 +189,7 @@ def configure_runtime(env_vars: dict = None, network_mode: str = None, protocol:
         rt['executionRoleArn'] = execution_role_arn
     if env_vars:
         merged = {e['name']: e['value'] for e in rt.get('envVars', []) if 'name' in e}
-        # Empty values are skipped (e.g. KB IDs before Task 5) - re-running the
+        # Empty values are skipped until KBs exist - re-running the
         # deploy pipeline after the KBs exist adds them.
         merged.update({k: str(v) for k, v in env_vars.items() if v not in (None, '')})
         rt['envVars'] = [{'name': k, 'value': v} for k, v in merged.items()]
@@ -232,9 +232,9 @@ def stage_runtime_code() -> str:
     with open(os.path.join(RUNTIME_CODE_DIR, 'pyproject.toml'), 'w', encoding='utf-8') as fh:
         fh.write(
             '[project]\n'
-            'name = "novamart-agentcore-runtime"\n'
+            'name = "support-agent-runtime"\n'
             'version = "0.1.0"\n'
-            'description = "NovaMart multi-agent support system - AgentCore Runtime package"\n'
+            'description = "Support Agent multi-agent system - AgentCore Runtime package"\n'
             'requires-python = ">=3.12"\n'
             f'dependencies = [\n{deps},\n]\n'
         )

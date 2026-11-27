@@ -19,7 +19,7 @@ from demo_app.crm_adapters.base import (
 
 
 class LocalSQLiteCRMAdapter(CRMAdapter):
-    """Stores tickets exclusively in NovaMart's built-in Back-Office SQLite queue."""
+    """Stores tickets exclusively in Support Agent's built-in Back-Office SQLite queue."""
 
     provider_name = "local"
     display_name = "Local Back-Office (SQLite)"
@@ -59,8 +59,8 @@ class LocalSQLiteCRMAdapter(CRMAdapter):
         )
 
     def verify_webhook_signature(self, raw_body: bytes, headers: Dict[str, str]) -> bool:
-        secret = os.getenv("LOCAL_CRM_WEBHOOK_SECRET", "novamart-local-crm-secret")
-        sig = get_header_ci(headers, "X-NovaMart-Local-Signature")
+        secret = os.getenv("LOCAL_CRM_WEBHOOK_SECRET", "support-agent-local-crm-secret")
+        sig = get_header_ci(headers, "X-SupportAgent-Local-Signature")
         if not sig:
             return False
         expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
@@ -79,6 +79,6 @@ class LocalSQLiteCRMAdapter(CRMAdapter):
         )
 
     def compute_test_webhook_headers(self, raw_body: bytes) -> Dict[str, str]:
-        secret = os.getenv("LOCAL_CRM_WEBHOOK_SECRET", "novamart-local-crm-secret")
+        secret = os.getenv("LOCAL_CRM_WEBHOOK_SECRET", "support-agent-local-crm-secret")
         sig = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-        return {"X-NovaMart-Local-Signature": sig}
+        return {"X-SupportAgent-Local-Signature": sig}

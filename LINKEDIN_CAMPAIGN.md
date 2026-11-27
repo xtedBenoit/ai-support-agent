@@ -1,135 +1,42 @@
-# Kit de Visibilité LinkedIn — Projet Multi-Agents NovaMart (AWS Agent Engineer)
+# Support Agent — Kit de Publication LinkedIn
 
-Ce guide contient **3 posts LinkedIn prêts à publier** (espacés de 3 à 5 jours) + l'optimisation de ton profil pour attirer recruteurs, CTOs et clients techniques.
-
----
-
-## Optimisation Rapide de ton Profil LinkedIn (Avant de publier)
-
-- **Titre (Headline) suggéré :**  
-  `AI & Cloud Engineer | Multi-Agent Systems (AWS Bedrock, AgentCore, RAG) | Full-Stack Software Engineer`
-- **Section « Sélection » (Featured) :**  
-  1. Lien vers ta **Démo Interactive Live** (Hugging Face Spaces / Render) avec une capture de la console + graphe X-Ray.
-  2. Lien vers ton dépôt GitHub : `https://github.com/xtedBenoit/ai-support-agent`
+Ce document contient 3 posts prêts à publier pour présenter **Support Agent**, une plateforme multi-agents de support client prête pour la production (Zero-Trust JWT, HITL, Zendesk v2, Eval CI 300 cas).
 
 ---
 
-## Post 1 — L'Accroche Visuelle : Architecture & Observabilité X-Ray
+## Post 1 — Architecture Produit & Sécurité Zero-Trust (Focus Ingénierie)
 
-**Visuel à joindre :** `screenshots/xray_service_map_overview.png` *(ta vraie capture AWS X-Ray Service Map !)*  
-**Meilleur moment :** Mardi ou Jeudi matin (8h30 – 9h30).
+Ce qui sépare une démo d'Agent IA d'un vrai produit en production tient en 4 questions :
+1. **Qui parle à l'agent ?** → Authentification **JWT** stricte : le `customer_id` vient uniquement du jeton vérifié (`sub`), jamais du JSON client ni du LLM.
+2. **Que se passe-t-il quand l'IA ne doit pas décider seule ?** → Règle financière **Human-in-the-Loop** (`<= $100` auto-approuvé, `> $100` en file superviseur RBAC) + escalade automatique sur colère, fraude ou score de confiance calculé `< 0.65`.
+3. **Comment prouver que l'agent répond juste ?** → Contrôle de fidélité aux sources (*Contextual Grounding*) + suite CI bloquante sur **300 conversations bilingues (FR/EN)** dont **20 % de cas adversariaux** (prompt injections, tentatives de vol inter-clients, rétrofacturation, PII).
+4. **Que voient les équipes en production ?** → Journal d'audit **append-only** masqué PII, latences **P50/P95 par agent**, coût par conversation et **connecteur CRM pluggable (Zendesk Support API v2)**.
 
-### Texte du post :
+Code open-source & démo interactive sur Docker / Hugging Face Spaces : `https://github.com/xtedBenoit/ai-support-agent`
 
-```text
-Un seul prompt ChatGPT ne survit pas en production.
-
-Quand on construit un vrai système de support client automatisé, un LLM monolithique finit vite par halluciner les politiques de retour, mélanger les données commandes et coûter une fortune en tokens.
-
-Dans le cadre de ma spécialisation AWS Agent Engineer, j'ai conçu et déployé un système Multi-Agents hiérarchique complet sur Amazon Bedrock AgentCore & Strands Agents SDK.
-
-Voici comment 5 agents spécialisés collaborent derrière chaque requête (que vous voyez sur cette vraie Service Map AWS X-Ray 👇) :
-
-🧠 1. Orchestrator Agent (Claude Haiku 4.5, temp 0.0)
-→ Comprend l'intention et route dynamiquement vers les bons spécialistes.
-
-📦 2. Inventory Agent (Claude Sonnet 4.5)
-→ Interroge DynamoDB pour récupérer les commandes et le statut client (Standard vs Premium).
-
-💳 3. Refund Agent
-→ Évalue l'éligibilité aux retours selon les règles métier (fenêtre 30 jours Standard vs 60 jours Premium).
-
-📚 4. Policy Agent (RAG Parallèle)
-→ Interroge 3 Amazon Bedrock Knowledge Bases (Returns, Shipping, Warranty) backées par S3 Vectors en parallèle via ThreadPoolExecutor.
-
-💬 5. Communication Agent
-→ Synthétise une réponse claire, empathique et sans jargon technique à partir de l'état consolidé.
-
-Le tout est protégé par Amazon Bedrock Guardrails (anti prompt-injection & masquage PII) et tracé de bout en bout dans CloudWatch & X-Ray.
-
-Dans le prochain post, je partagerai les 3 défis d'ingénierie de production que j'ai dû résoudre (concurrence d'état, latence RAG et FinOps LLM).
-
-👉 Le code complet et l'architecture sont disponibles sur GitHub (lien en premier commentaire).
-
-Et vous, comment gérez-vous l'observabilité de vos agents IA en production ?
-
-#AWS #Bedrock #AgenticAI #GenerativeAI #CloudArchitecture #RAG #MachineLearning #SoftwareEngineering
-```
-
-**Premier commentaire (juste après publication) :**  
-`🔗 Le dépôt GitHub complet (code AWS Bedrock AgentCore + Infrastructure CloudFormation + tests 120/120) : https://github.com/xtedBenoit/ai-support-agent`
+#AIEngineering #MultiAgentSystems #ProductionAI #CyberSecurity #FastAPI #LLM
 
 ---
 
-## Post 2 — Le Deep Dive Technique (Ce qui prouve ton niveau Senior)
+## Post 2 — Connecteur CRM Pluggable (Zendesk, Freshdesk, Webhooks Signés)
 
-**Visuel à joindre :** Une capture propre de ton terminal (`screenshots/test_results_120_120.png`) OU un mini-carrousel de 4 slides reprenant les 3 points ci-dessous.  
-**Meilleur moment :** 3 à 4 jours après le Post 1.
+En entreprise, les conseillers support travaillent déjà dans leur CRM (**Zendesk**, Freshdesk, Jira…). L'IA ne doit pas créer un silo de plus.
 
-### Texte du post :
+Dans **Support Agent**, j'ai conçu une couche **CRMRegistry + CRMAdapter** découplée :
+- **Déflection N0/N1** : les questions simples, le suivi et les petits retours `<= $100` sont résolus sans encombrer le helpdesk.
+- **Escalade enrichie vers Zendesk API v2** : priorité SLA, intention, émotion détectée, score de confiance et transcription **déjà masquée PII** arrivent directement en note interne privée.
+- **Webhooks bidirectionnels signés (HMAC-SHA256)** : quand un superviseur clôt le dossier dans Zendesk, notre backend synchronise l'état de manière idempotente — et dégrade proprement vers la file locale si le CRM externe ne répond pas.
 
-```text
-3 problèmes d'ingénierie que presque aucun tuto "AI Agent" ne montre (et comment je les ai résolus sur AWS) 👇
-
-Construire une démo d'agent IA prend 20 minutes.
-La rendre fiable, rapide et rentable en production, c'est un autre métier.
-
-Voici les 3 décisions d'architecture qui ont fait toute la différence sur mon système Multi-Agents NovaMart :
-
-1️⃣ FinOps : Ne jamais utiliser le même modèle partout
-Mettre un gros modèle (Sonnet) pour faire du simple routage détruit les marges et la latence.
-✅ Solution : Claude Haiku 4.5 à température 0.0 pour l'Orchestrateur (rapide, déterministe, économique) + Claude Sonnet 4.5 uniquement sur les agents spécialistes qui rédigent ou raisonnent.
-
-2️⃣ Latence RAG : Paralléliser au lieu d'enchaîner
-Interroger 3 Knowledge Bases (Retours, Livraison, Garantie) l'une après l'autre multiplie la latence par 3.
-✅ Solution : Un PolicyAgent coordinateur qui lance 3 sous-agents retrievers simultanément via `ThreadPoolExecutor(max_workers=3)` sur S3 Vectors, puis agrège les passages cités.
-
-3️⃣ Race Conditions : Protéger la mémoire partagée entre agents
-Quand plusieurs agents écrivent dans le même état de session (DynamoDB), une écriture concurrente peut écraser silencieusement le travail d'un autre agent.
-✅ Solution : Optimistic Concurrency Locking via un champ `version` incrémenté atomiquement (`v0 → v1 → v2 → v3`) à chaque étape du workflow.
-
-Résultat : 100 % des tests d'intégration validés (120/120), latence maîtrisée et traçabilité X-Ray complète.
-
-Dans mon prochain post, je mets en ligne la démo interactive pour que vous puissiez tester les 5 agents et voir le graphe de traces s'allumer en direct depuis votre navigateur ! 🚀
-
-#AgentEngineering #AWSBedrock #FinOps #SystemDesign #Python #CloudEngineering #AI
-```
+#Zendesk #CRMIntegration #SoftwareArchitecture #CustomerSupport #BackendEngineering
 
 ---
 
-## Post 3 — Lancement de la Démo Interactive en Ligne (Le Clou du Spectacle)
+## Post 3 — Bilingue FR/EN, Streaming SSE & Observabilité Temps Réel
 
-**Visuel à joindre :** Une **courte vidéo de 30-45 secondes** (enregistrement d'écran de ta console web `http://...` où tu cliques sur 2 scénarios et on voit le graphe X-Ray s'allumer en direct + le Guardrail bloquer une prompt injection !).  
-**Meilleur moment :** 4 jours après le Post 2.
+Un bon support client IA doit être **transparent et réactif** :
+- Détection native **Français / Anglais** avec bases documentaires parallèles (`ThreadPoolExecutor`).
+- **Streaming SSE** en temps réel avec étapes de progression en direct et graphe d'exécution style X-Ray.
+- **Mémoire longue multi-sessions** avec expiration TTL et droit à l'effacement RGPD (`DELETE /api/memory`).
+- **Coût maîtrisé** : compatible **AWS Bedrock AgentCore** en production cloud et **FastAPI + Google Gemini 2.5 Flash** (avec fallback déterministe) pour des démos publiques à coût minimal.
 
-### Texte du post :
-
-```text
-Comment mettre en ligne une démo publique d'un système Multi-Agents AWS Bedrock… sans risquer une facture surprise de 500 $ si votre post perce ? 😅
-
-C'est la question que je me suis posée après avoir terminé mon système Multi-Agents NovaMart sur AWS Bedrock AgentCore.
-
-Ma solution d'ingénieur : appliquer le **Pattern Adapter** pour rendre mon architecture dual-mode :
-• En production (`src/`) : 100 % AWS natif (Bedrock AgentCore, DynamoDB, 3 S3 Vectors KBs, Bedrock Guardrails, X-Ray).
-• En démo publique (`demo_app/`) : Backend FastAPI + Google Gemini API (rate-limité par IP) + SQLite avec le même Optimistic Locking (`v0 → v3`) + RAG parallèle 3 threads + un **Trace Map interactif temps réel** inspiré d'AWS X-Ray.
-
-Résultat : **0 $/mois d'hébergement** et n'importe qui peut tester le système en direct !
-
-Testez les 4 scénarios en 1 clic sur la démo :
-🎧 Retour produit éligible (Inventory → Refund → Communication)
-📜 Politique Premium (RAG parallèle sur les 3 Knowledge Bases)
-🧮 Calcul de remise déterministe
-🛡️ Tentative de Prompt Injection (bloquée net par le Guardrail)
-
-👉 Lien vers la démo live + repo GitHub en commentaire !
-
-Vos retours techniques sur l'architecture sont les bienvenus 👇
-
-#AI #AgenticAI #FastAPI #AWS #GeminiAPI #OpenSource #Portfolio #BuildInPublic
-```
-
-**Premier commentaire :**
-```text
-🚀 Démo interactive en ligne : [COLLE ICI TON URL HUGGING FACE SPACES / RENDER]
-💻 Code source GitHub : https://github.com/xtedBenoit/ai-support-agent
-```
+#GenerativeAI #RAG #StreamingSSE #Observability #CloudArchitecture

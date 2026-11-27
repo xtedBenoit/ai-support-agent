@@ -1,20 +1,20 @@
 """
 database.py
 ===========
-SQLite Adapter mirroring the AWS DynamoDB tables from `infrastructure/starter_stack.yaml`
+SQLite Adapter mirroring the AWS DynamoDB tables from `infrastructure/cloudformation_stack.yaml`
 plus production persistence tables:
-  - customers             (mirrors udacity-agentcore-customers)
-  - orders                (mirrors udacity-agentcore-orders)
-  - workflow_state        (mirrors udacity-agentcore-workflow-state WITH Optimistic Locking)
+  - customers             (mirrors support-agent-customers)
+  - orders                (mirrors support-agent-orders)
+  - workflow_state        (mirrors support-agent-workflow-state WITH Optimistic Locking)
   - session_messages      (short-term multi-turn history)
   - support_tickets       (enriched human escalation queue with intent/emotion/confidence/transcript)
   - refund_approvals      (HITL approval queue for refunds > $100 threshold)
   - audit_log             (STRICT APPEND-ONLY audit trail with DB triggers preventing UPDATE/DELETE)
   - customer_memory       (long-term preferences/facts with TTL + GDPR forget)
-  - webhook_idempotency   (deduplication store for WhatsApp / Telegram webhooks)
+  - webhook_idempotency   (deduplication store for WhatsApp / Telegram / CRM webhooks)
   - conversation_metrics  (E2E & per-agent latency, autonomous resolution, cost, guardrail & eval tracking)
 
-Seed data is 100% synthetic NovaMart data (zero external/proprietary data).
+Seed data is 100% synthetic Support Agent e-commerce data (zero external/proprietary data).
 """
 
 import json
@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 DB_PATH = Path(
-    os.getenv("NOVAMART_DB_PATH", str(Path(__file__).resolve().parent / "novamart_demo.db"))
+    os.getenv("SUPPORT_AGENT_DB_PATH", str(Path(__file__).resolve().parent / "support_agent.db"))
 )
 
 CUSTOMERS = [

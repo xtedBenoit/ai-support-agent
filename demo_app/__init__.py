@@ -1,1 +1,1 @@
-"""NovaMart Multi-Agent Live Showcase Application (Gemini API + FastAPI)."""
+"""Support Agent Multi-Agent Enterprise Platform (Gemini API + FastAPI)."""

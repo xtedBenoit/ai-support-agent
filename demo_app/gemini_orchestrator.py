@@ -6,7 +6,7 @@ Mirrors the AWS Bedrock AgentCore architecture from `src/agent_orchestrator.py`:
 
   0. BedrockGuardrail       -> Bilingual FR/EN safety, prompt-injection & PII filter
   0b. IdentityAuthZ         -> Zero-Trust JWT `sub` enforcement (blocks cross-customer theft)
-  1. NovaMart-Orchestrator  -> Bilingual routing, emotion/anger & fraud detection, long memory
+  1. SupportAgent-Orchestrator  -> Bilingual routing, emotion/anger & fraud detection, long memory
   2. InventoryAgent         -> Strict owner-scoped order & customer lookup
   3. RefundAgent            -> Eligibility (30d/60d) + $100 HITL approval queue
   4. PolicyAgent            -> Parallel RAG across 3 KBs (FR/EN) via ThreadPoolExecutor(3)
@@ -349,7 +349,8 @@ def _heuristic_route(query: str, prev_state: Optional[Dict[str, Any]] = None) ->
         return {"intent": "small_talk_greeting", "route": ["CommunicationAgent"], "order_id": None}
 
     escalation_keywords = (
-        "human", "humain", "agent", "manager", "supervisor", "superviseur", "conseiller",
+        "human", "humain", "live agent", "real agent", "besoin d'un agent", "parler à un agent",
+        "talk to an agent", "speak to an agent", "manager", "supervisor", "superviseur", "conseiller",
         "damaged", "broken", "defective", "cassé", "endommagé", "défectueux",
         "lost package", "stolen", "colis perdu", "volé", "never arrived", "jamais reçu",
         "complaint", "plainte",
@@ -609,7 +610,7 @@ def _finalize_refund_decision(
             "product_name": order["product_name"],
             "return_reason": reason_text,
             "return_reference": return_ref,
-            "prepaid_label_url": f"https://novamart.example.com/returns/label/{return_ref}.pdf",
+            "prepaid_label_url": f"https://support-agent.example.com/returns/label/{return_ref}.pdf",
             "refund_eta": "5-7 business days after carrier drop-off",
         }
         summary = f"AUTO_APPROVED ({return_ref} | ${amount:.2f} <= ${REFUND_AUTO_THRESHOLD:.2f})"
@@ -650,7 +651,7 @@ def _finalize_refund_decision(
             customer_tier=tier,
             priority="HIGH",
             category="REFUND_HITL",
-            subject=f"[NovaMart HITL] Refund Approval {approval_id} (${amount:.2f} / {order['order_id']})",
+            subject=f"[Support Agent HITL] Refund Approval {approval_id} (${amount:.2f} / {order['order_id']})",
             summary=reason_text,
             intent="refund_hitl_approval",
             emotion="neutral",
@@ -760,7 +761,7 @@ def _create_escalation(
     dur_ms = (time.perf_counter() - t_esc) * 1000
     tracer.add_span(
         node="EscalationAgent",
-        parent="NovaMart-Orchestrator",
+        parent="SupportAgent-Orchestrator",
         role="Enriched Human Handoff & SLA Ticketing",
         model=model_label,
         duration_ms=dur_ms,
@@ -794,7 +795,7 @@ def _create_escalation(
         customer_tier=tier,
         priority=priority,
         category=category,
-        subject=f"[NovaMart {priority}] {category} ({ticket_id}) — {escalation_reason[:60]}",
+        subject=f"[Support Agent {priority}] {category} ({ticket_id}) — {escalation_reason[:60]}",
         summary=audit.mask_pii(sanitized_query[:300]),
         intent=intent,
         emotion=emotion_info.get("emotion", "neutral"),
@@ -833,7 +834,7 @@ def run_multi_agent_pipeline(
     on_event: EventCallback = None,
 ) -> Dict[str, Any]:
     """
-    Execute the complete NovaMart Multi-Agent workflow under Zero-Trust JWT scoping.
+    Execute the complete Support Agent Multi-Agent workflow under Zero-Trust JWT scoping.
     `customer_id` MUST originate from the verified JWT `sub` claim.
     """
     session_id = (session_id or "").strip() or uuid.uuid4().hex[:8]
@@ -1030,7 +1031,7 @@ def run_multi_agent_pipeline(
 
         orch_raw = _call_gemini(
             system_prompt=(
-                "You are NovaMart-Orchestrator (temp=0.0). Classify the customer request and output STRICT JSON:\n"
+                "You are SupportAgent-Orchestrator (temp=0.0). Classify the customer request and output STRICT JSON:\n"
                 '{"intent": "small_talk_greeting|out_of_scope|human_escalation|return_refund_request|return_reason_confirmation|order_status_inquiry|policy_inquiry|price_calculation", '
                 '"route": ["InventoryAgent"?, "RefundAgent"?, "PolicyAgent"?, "EscalationAgent"?, "Calculator"?, "CommunicationAgent"], '
                 '"order_id": "ORD-XXXXX" or null}\n'
@@ -1086,7 +1087,7 @@ def run_multi_agent_pipeline(
 
     orch_dur = (time.perf_counter() - t_orch) * 1000
     tracer.add_span(
-        node="NovaMart-Orchestrator",
+        node="SupportAgent-Orchestrator",
         parent="BedrockGuardrail",
         role="Intent, Emotion, Fraud & Bilingual Routing",
         model=model_label,
@@ -1101,7 +1102,7 @@ def run_multi_agent_pipeline(
         actor_id=customer_id,
         actor_role=actor_role,
         action="ORCHESTRATOR_ROUTED",
-        tool_name="NovaMart-Orchestrator",
+        tool_name="SupportAgent-Orchestrator",
         input_data={"query": sanitized_query, "lang": lang},
         output_data={"intent": intent, "route": route_steps, "emotion": emotion_info["emotion"], "fraud": fraud_info["fraud_flag"]},
         decision="ROUTED",
@@ -1166,7 +1167,7 @@ def run_multi_agent_pipeline(
         )
         tracer.add_span(
             node="InventoryAgent",
-            parent="NovaMart-Orchestrator",
+            parent="SupportAgent-Orchestrator",
             role="Owner-Scoped Order & Tier Lookup",
             model=model_label,
             duration_ms=inv_dur,
@@ -1293,7 +1294,7 @@ def run_multi_agent_pipeline(
         ref_dur = (time.perf_counter() - t_ref) * 1000
         tracer.add_span(
             node="RefundAgent",
-            parent="NovaMart-Orchestrator",
+            parent="SupportAgent-Orchestrator",
             role=f"Return Eligibility & HITL Threshold (${REFUND_AUTO_THRESHOLD:.0f})",
             model=model_label,
             duration_ms=ref_dur,
@@ -1357,7 +1358,7 @@ def run_multi_agent_pipeline(
         pol_dur = (time.perf_counter() - t_pol) * 1000
         tracer.add_span(
             node="PolicyAgent",
-            parent="NovaMart-Orchestrator",
+            parent="SupportAgent-Orchestrator",
             role="Parallel Multi-Agent RAG Coordinator (3 threads)",
             model=model_label,
             duration_ms=pol_dur,
@@ -1391,7 +1392,7 @@ def run_multi_agent_pipeline(
             current_version += 1
             tracer.add_span(
                 node="CalculatorTool",
-                parent="NovaMart-Orchestrator",
+                parent="SupportAgent-Orchestrator",
                 role="Deterministic Price & Discount Tool",
                 model="Python Tool",
                 duration_ms=calc_dur,
@@ -1474,7 +1475,7 @@ def run_multi_agent_pipeline(
         target_lang_name = "French (Français)" if lang == "fr" else "English"
         final_response = _call_gemini(
             system_prompt=(
-                f"You are NovaMart's Communication Agent. Write a clear, warm, concise response STRICTLY in {target_lang_name} "
+                f"You are Support Agent's Communication Agent. Write a clear, warm, concise response STRICTLY in {target_lang_name} "
                 f"using ONLY facts from the Verified Workflow State below. Never invent numbers, days, or dollar amounts.\n"
                 f"If PolicyAgent retrieved sources ({citations_hint}), cite the exact source path(s) explicitly.\n"
                 f"If a refund is PENDING_APPROVAL (> ${REFUND_AUTO_THRESHOLD:.0f}), state clearly that a supervisor will review it before issuing the label.\n"
@@ -1579,7 +1580,7 @@ def run_multi_agent_pipeline(
 
     tracer.add_span(
         node="CommunicationAgent",
-        parent="NovaMart-Orchestrator",
+        parent="SupportAgent-Orchestrator",
         role="Grounded Bilingual Synthesis & Verification",
         model=model_label,
         duration_ms=comm_dur,
@@ -1648,27 +1649,27 @@ def _fallback_synthesize(
         if is_fr:
             return (
                 "Merci beaucoup, c'est avec plaisir ! 😊\n\n"
-                "Je suis l'assistant support IA NovaMart. N'hésitez pas si vous avez une question sur "
+                "Je suis l'assistant support IA Support Agent. N'hésitez pas si vous avez une question sur "
                 "le **suivi d'une commande**, un **retour ou remboursement**, nos **politiques de livraison et garantie**, "
                 "ou si vous souhaitez parler à un **conseiller humain**."
             )
         return (
             "That's very kind of you — glad to help! 😊\n\n"
-            "I'm NovaMart's AI Support Assistant. Ask me anytime about **order status**, "
+            "I'm Support Agent's AI Support Assistant. Ask me anytime about **order status**, "
             "**returns & refunds**, **shipping & warranty policies**, or connecting with a **human specialist**."
         )
 
     if intent == "out_of_scope":
         if is_fr:
             return (
-                "Merci pour votre message ! Je suis spécialisé uniquement dans le **support client NovaMart** "
+                "Merci pour votre message ! Je suis spécialisé uniquement dans le **support client Support Agent** "
                 "(suivi de commande, retours & remboursements, livraison, garantie et calcul de remise).\n\n"
-                "Comment puis-je vous aider concernant votre commande ou votre compte NovaMart ?"
+                "Comment puis-je vous aider concernant votre commande ou votre compte Support Agent ?"
             )
         return (
-            "I appreciate you reaching out! I am specifically trained for **NovaMart customer support** "
+            "I appreciate you reaching out! I am specifically trained for **Support Agent customer support** "
             "(order tracking, returns & refunds, shipping/warranty policies, and price estimates).\n\n"
-            "How can I help with your NovaMart order or account?"
+            "How can I help with your Support Agent order or account?"
         )
 
     if "escalation_agent" in state:
@@ -1796,9 +1797,9 @@ def _fallback_synthesize(
         bullets = "\n".join(f"- {p['text'].lstrip('- ').strip()}" for p in passages[:5])
         if bullets:
             header = (
-                "Voici les éléments vérifiés issus de nos 3 bases de connaissances NovaMart (Retours, Livraison, Garantie) :"
+                "Voici les éléments vérifiés issus de nos 3 bases de connaissances Support Agent (Retours, Livraison, Garantie) :"
                 if is_fr
-                else "Here is what I retrieved in parallel across NovaMart's **Returns**, **Shipping**, and **Warranty** Knowledge Bases:"
+                else "Here is what I retrieved in parallel across Support Agent's **Returns**, **Shipping**, and **Warranty** Knowledge Bases:"
             )
             return f"{header}\n\n{bullets}\n\n*(Sources : {cite_str})*"
         if is_fr:
@@ -1835,5 +1836,5 @@ def _fallback_synthesize(
         return f"Order `{req_oid or ''}` was not found under your authenticated account."
 
     if is_fr:
-        return "Bienvenue sur le support NovaMart ! Posez-moi une question sur une commande, un retour/remboursement ou nos politiques."
-    return "Welcome to NovaMart Support! Ask me about an order, a return/refund request, or our shipping & warranty policies."
+        return "Bienvenue sur le support Support Agent ! Posez-moi une question sur une commande, un retour/remboursement ou nos politiques."
+    return "Welcome to Support Agent Support! Ask me about an order, a return/refund request, or our shipping & warranty policies."

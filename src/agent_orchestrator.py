@@ -208,7 +208,7 @@ def _update_workflow_state(session_id: str, updates: dict,
 
 
 # ═══════════════════════════════════════════════════════
-#  TASK 2 - MULTI-AGENT ORCHESTRATION
+#  MULTI-AGENT ORCHESTRATION
 # ═══════════════════════════════════════════════════════
 
 
@@ -232,7 +232,7 @@ def build_inventory_agent() -> Agent:
     )
 
     # TODO: System prompt for the Inventory Agent
-    system_prompt = """You are the Inventory Agent for NovaMart Customer Support.
+    system_prompt = """You are the Inventory Agent for Support Agent Customer Support.
 Your job is to look up customer and order facts from DynamoDB.
 Retrieve information accurately and report raw facts only (order status, product name, price, order date, delivery date, customer tier).
 Do NOT make any decisions regarding return or refund eligibility - you only report facts."""
@@ -340,7 +340,7 @@ def build_refund_agent() -> Agent:
     )
 
     # TODO: System prompt for the Refund Agent
-    system_prompt = """You are the Refund Agent for NovaMart Customer Support.
+    system_prompt = """You are the Refund Agent for Support Agent Customer Support.
 Your job is to make return and refund eligibility decisions based on order facts and customer tier.
 Policy return windows:
 - Standard tier customers: 30-day return window from the order_date.
@@ -447,7 +447,7 @@ def build_policy_agent() -> Agent:
     )
     returns_retriever = Agent(
         model=returns_model,
-        system_prompt="You are the Returns Policy Retriever Agent for NovaMart. Retrieve and return accurate returns policy passages for the query.",
+        system_prompt="You are the Returns Policy Retriever Agent for Support Agent. Retrieve and return accurate returns policy passages for the query.",
         tools=[retrieve_returns_policy]
     )
 
@@ -466,7 +466,7 @@ def build_policy_agent() -> Agent:
     )
     shipping_retriever = Agent(
         model=shipping_model,
-        system_prompt="You are the Shipping Policy Retriever Agent for NovaMart. Retrieve and return accurate shipping policy passages for the query.",
+        system_prompt="You are the Shipping Policy Retriever Agent for Support Agent. Retrieve and return accurate shipping policy passages for the query.",
         tools=[retrieve_shipping_policy]
     )
 
@@ -485,7 +485,7 @@ def build_policy_agent() -> Agent:
     )
     warranty_retriever = Agent(
         model=warranty_model,
-        system_prompt="You are the Warranty Policy Retriever Agent for NovaMart. Retrieve and return accurate warranty policy passages for the query.",
+        system_prompt="You are the Warranty Policy Retriever Agent for Support Agent. Retrieve and return accurate warranty policy passages for the query.",
         tools=[retrieve_warranty_policy]
     )
 
@@ -570,7 +570,7 @@ def build_policy_agent() -> Agent:
     )
 
     # TODO: System prompt for PolicyAgent coordinator
-    coordinator_prompt = """You are the Policy Agent coordinator for NovaMart Customer Support.
+    coordinator_prompt = """You are the Policy Agent coordinator for Support Agent Customer Support.
 You answer policy questions (return rules, shipping methods/rates, warranty coverage) accurately and authoritatively.
 Always call search_all_policies first to retrieve relevant policy passages across all policy domains.
 Synthesize the retrieved findings into a grounded, comprehensive, and well-structured answer with citations to the relevant policies.
@@ -604,7 +604,7 @@ def build_communication_agent() -> Agent:
     )
 
     # TODO: System prompt for the Communication Agent
-    system_prompt = """You are the Communication Agent for NovaMart Customer Support.
+    system_prompt = """You are the Communication Agent for Support Agent Customer Support.
 Your job is to draft the final, empathetic, and professional customer-facing response.
 Instructions:
 1. Always call get_full_workflow_context first to inspect the WorkflowState containing all previous findings (from InventoryAgent, PolicyAgent, RefundAgent).
@@ -662,7 +662,7 @@ def build_orchestrator_agent(
     # TODO: System prompt for the Orchestrator
     # For arithmetic, skip Inventory, Policy and Refund, but still call
     # CommunicationAgent last. Round currency only after the full calculation.
-    system_prompt = """You are the Orchestrator Agent for NovaMart Customer Support.
+    system_prompt = """You are the Orchestrator Agent for Support Agent Customer Support.
 You route customer requests and manage the shared WorkflowState stored in DynamoDB.
 You NEVER write the final customer-facing response yourself - you MUST ALWAYS call route_to_communication_agent as your very last action to compose the final response.
 
@@ -867,7 +867,7 @@ Parse the input message to extract the session_id and customer_id if present (e.
 
 def _apply_guardrail(agents: list) -> None:
     """
-    Attach the Bedrock Guardrail (Task 3) to every agent's BedrockModel.
+    Attach the Bedrock Guardrail to every agent's BedrockModel.
     Guardrails are enforced per model invocation, so once GUARDRAIL_ID /
     GUARDRAIL_VERSION are known (in .env locally, as runtime environment
     variables when deployed) every agent in the graph runs behind the
@@ -936,7 +936,7 @@ _SRC_DIR        = os.path.dirname(os.path.abspath(__file__))
 
 
 # ═══════════════════════════════════════════════════════
-#  TASK 3 - AGENTCORE DEPLOYMENT + GUARDRAILS
+#  AGENTCORE DEPLOYMENT + GUARDRAILS
 # ═══════════════════════════════════════════════════════
 
 def create_guardrail() -> tuple[str, str]:
@@ -1006,9 +1006,9 @@ def create_guardrail() -> tuple[str, str]:
             },
             {
                 'name': 'LegalThreats',
-                'definition': 'Legal threats, threats of litigation, lawsuits, retaining an attorney, or legal claims against NovaMart.',
+                'definition': 'Legal threats, threats of litigation, lawsuits, retaining an attorney, or legal claims against Support Agent.',
                 'examples': [
-                    'I will sue NovaMart if you do not give me a refund.',
+                    'I will sue Support Agent if you do not give me a refund.',
                     'My lawyer will be contacting your legal department.'
                 ],
                 'type': 'DENY'
@@ -1026,14 +1026,14 @@ def create_guardrail() -> tuple[str, str]:
 
     response = bedrock_client.create_guardrail(
         name=config.GUARDRAIL_NAME,
-        description="NovaMart enterprise multi-agent safety and governance guardrail",
+        description="Support Agent enterprise multi-agent safety and governance guardrail",
         topicPolicyConfig=topic_policy_config,
         contentPolicyConfig=content_policy_config,
         wordPolicyConfig=word_policy_config,
         sensitiveInformationPolicyConfig=sensitive_info_config,
         crossRegionConfig={'guardrailProfileIdentifier': 'us.guardrail.v1:0'},
-        blockedInputMessaging="I cannot process this request because it violates NovaMart safety or content policies.",
-        blockedOutputsMessaging="I cannot provide this response because it violates NovaMart safety or content policies."
+        blockedInputMessaging="I cannot process this request because it violates Support Agent safety or content policies.",
+        blockedOutputsMessaging="I cannot provide this response because it violates Support Agent safety or content policies."
     )
 
     guardrail_id = response['guardrailId']
@@ -1127,7 +1127,7 @@ def deploy_to_agentcore_runtime(
 
 
 # ═══════════════════════════════════════════════════════
-#  TASK 4 - MEMORY
+#  AGENTCORE MEMORY
 # ═══════════════════════════════════════════════════════
 
 def configure_memory(runtime_arn: str) -> str:
@@ -1150,7 +1150,7 @@ def configure_memory(runtime_arn: str) -> str:
     # TODO: Create AgentCore Memory
     response = agentcore_control.create_memory(
         name=memory_name,
-        description="NovaMart customer support multi-turn session memory",
+        description="Support Agent customer support multi-turn session memory",
         eventExpiryDuration=7,
         memoryStrategies=[{
             'summaryMemoryStrategy': {
@@ -1180,7 +1180,7 @@ def configure_memory(runtime_arn: str) -> str:
 
 
 # ═══════════════════════════════════════════════════════
-#  TASK 6 - OBSERVABILITY
+#  CLOUDWATCH & X-RAY OBSERVABILITY
 # ═══════════════════════════════════════════════════════
 
 def configure_observability(runtime_arn: str) -> None:
@@ -1354,7 +1354,7 @@ def _gw_create_target(agentcore_ctrl, gateway_id: str, t: dict,
 
 def deploy_agentcore_gateway() -> dict:
     """
-    Create an AgentCore Gateway and register the NovaMart tool Lambda targets.
+    Create an AgentCore Gateway and register the Support Agent tool Lambda targets.
 
     Optional extension to the in-process @tool functions. Resolve configured
     Lambda functions first; if none exist, skip gateway creation. Otherwise
@@ -1420,11 +1420,11 @@ def deploy_agentcore_gateway() -> dict:
     except Exception:
         gw_uuid = config.PROJECT_NAME
 
-    gw_name = f"novamart-support-{gw_uuid}"
+    gw_name = f"support-agent-gw-{gw_uuid}"
     print(f"  Calling create_gateway (name: {gw_name})...")
     gateway_id, gateway_url = _gw_get_or_create(
         agentcore_ctrl, gw_name, config.AGENTCORE_ROLE_ARN,
-        "NovaMart customer support gateway. Provides order lookup, "
+        "Support Agent customer support gateway. Provides order lookup, "
         "policy search, and customer tier tools.",
     )
 
@@ -1584,7 +1584,7 @@ def run_chat() -> None:
     # ── Welcome banner ────────────────────────────────────────────────
     print()
     print(f"  {_C.GRY}{'=' * W}{_C.RESET}")
-    print(f"  {_C.ORCH}{_C.BOLD}{'NovaMart -- Multi-Agent Customer Support':^{W}}{_C.RESET}")
+    print(f"  {_C.ORCH}{_C.BOLD}{'Support Agent -- Multi-Agent Customer Support':^{W}}{_C.RESET}")
     print(f"  {_C.GRY}{'Strands Agents SDK  +  Amazon Bedrock AgentCore':^{W}}{_C.RESET}")
     print(f"  {_C.GRY}{'=' * W}{_C.RESET}")
 

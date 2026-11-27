@@ -1,12 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  Udacity Project - Enterprise Multi-Agent Architecture with Amazon Bedrock AgentCore
+  Support Agent Platform - Enterprise Multi-Agent Architecture with Amazon Bedrock AgentCore
   Infrastructure for DynamoDB, S3, S3 Vectors, IAM roles, and CloudWatch.
 
 Parameters:
   ProjectName:
     Type: String
-    Default: udacity-agentcore
+    Default: support-agent
 Resources:
 
   # ─────────────────────────────────────────────
@@ -85,7 +85,7 @@ Resources:
               SSEAlgorithm: AES256
 
   # ─────────────────────────────────────────────
-  # S3 VECTORS - Knowledge Base backing store (Task 5)
+  # S3 VECTORS - Knowledge Base backing store
   # ─────────────────────────────────────────────
   # S3 Vectors is a separate service from general-purpose S3. A Bedrock
   # Knowledge Base backed by S3 Vectors needs a *vector bucket* plus one
@@ -193,7 +193,7 @@ Resources:
                   - sts:GetCallerIdentity
                 Resource: "*"
 
-              # CloudWatch Logs - agent execution logs (Task 6: Observability)
+              # CloudWatch Logs - agent execution logs
               - Effect: Allow
                 Action:
                   - logs:CreateLogGroup
@@ -204,7 +204,7 @@ Resources:
                   - logs:DescribeLogStreams
                 Resource: "*"
 
-              # X-Ray - distributed tracing (Task 6: Observability)
+              # X-Ray - distributed tracing
               - Effect: Allow
                 Action:
                   - xray:PutTraceSegments
@@ -213,7 +213,7 @@ Resources:
                   - xray:GetSamplingTargets
                 Resource: "*"
 
-              # AgentCore Memory - event storage for session summaries (Task 4)
+              # AgentCore Memory - event storage for session summaries
               - Effect: Allow
                 Action:
                   - bedrock-agentcore:CreateEvent
@@ -259,7 +259,7 @@ Resources:
                   - !GetAtt PolicyDocumentsBucket.Arn
                   - !Sub ${PolicyDocumentsBucket.Arn}/*
 
-              # S3 Vectors - backing store for Bedrock Knowledge Bases (Task 5)
+              # S3 Vectors - backing store for Bedrock Knowledge Bases
               - Effect: Allow
                 Action:
                   - s3vectors:*

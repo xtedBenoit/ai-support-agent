@@ -13,7 +13,7 @@ It makes the multi-agent call chain visible in AWS:
      subsegments named after the KB (KnowledgeBase:returns, ...). X-Ray
      draws each remote subsegment as its own node, so the Service Map shows
 
-         NovaMart-Orchestrator -> InventoryAgent
+         SupportAgent-Orchestrator -> InventoryAgent
                                -> RefundAgent
                                -> PolicyAgent -> KnowledgeBase:returns
                                               -> KnowledgeBase:shipping
@@ -64,7 +64,7 @@ from strands import tool as _strands_tool
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
 
-logger = logging.getLogger('novamart.observability')
+logger = logging.getLogger('support_agent.observability')
 
 
 # ─────────────────────────────────────────────────────
@@ -79,10 +79,10 @@ ENV_LOG_TO_CLOUDWATCH = 'AGENT_LOG_TO_CLOUDWATCH'
 ENV_TRACING_ENABLED  = 'AGENT_TRACING_ENABLED'
 ENV_SAMPLING_RATE    = 'AGENT_TRACE_SAMPLING_RATE'
 
-SERVICE_NAME = 'NovaMart-Orchestrator'
+SERVICE_NAME = 'SupportAgent-Orchestrator'
 TRANSACTION_SEARCH_SPAN_LOG_GROUP = 'aws/spans'
 TRANSACTION_SEARCH_APPLICATION_LOG_GROUP = '/aws/application-signals/data'
-TRANSACTION_SEARCH_POLICY_NAME = 'NovaMartTransactionSearchXRayAccess'
+TRANSACTION_SEARCH_POLICY_NAME = 'SupportAgentTransactionSearchXRayAccess'
 
 # Routing tool -> (X-Ray node name) : these become separate nodes on the map
 _AGENT_NODE_FOR_TOOL = {
@@ -160,7 +160,7 @@ class _Node:
         if self.annotations:
             doc['annotations'] = self.annotations
         if self.metadata:
-            doc['metadata'] = {'novamart': self.metadata}
+            doc['metadata'] = {'support_agent': self.metadata}
         if self.children:
             doc['subsegments'] = [c.to_doc() for c in self.children]
         return doc
@@ -181,7 +181,7 @@ class AgentTracer:
     """
 
     def __init__(self):
-        self._current: contextvars.ContextVar = contextvars.ContextVar('novamart_trace_node', default=None)
+        self._current: contextvars.ContextVar = contextvars.ContextVar('support_agent_trace_node', default=None)
         self._lock  = threading.Lock()
         self._open: list = []          # open nodes, outermost first
         self._root: Optional[_Node] = None
@@ -454,7 +454,7 @@ _cw_handler: Optional[CloudWatchLogHandler] = None
 
 def setup_logging(to_cloudwatch: Optional[bool] = None) -> Optional[str]:
     """
-    Configure the `novamart` logger at AGENT_LOG_LEVEL (default INFO) and,
+    Configure the `support_agent` logger at AGENT_LOG_LEVEL (default INFO) and,
     when enabled, ship records to AGENT_LOG_GROUP in CloudWatch Logs.
 
     Returns the log stream name when CloudWatch shipping is active, else None.
@@ -462,16 +462,16 @@ def setup_logging(to_cloudwatch: Optional[bool] = None) -> Optional[str]:
     global _cw_handler
     level_name = os.environ.get(ENV_LOG_LEVEL, 'INFO').upper()
     level = getattr(logging, level_name, logging.INFO)
-    root = logging.getLogger('novamart')
+    root = logging.getLogger('support_agent')
     root.setLevel(level)
-    if not getattr(root, '_novamart_console', False):
+    if not getattr(root, '_support_agent_console', False):
         # Keep the terminal quiet: only warnings reach the console; INFO goes to CloudWatch.
         console = logging.StreamHandler(sys.stderr)
         console.setLevel(logging.WARNING)
         console.setFormatter(logging.Formatter('%(levelname)s %(name)s: %(message)s'))
         root.addHandler(console)
         root.propagate = False
-        root._novamart_console = True
+        root._support_agent_console = True
 
     if to_cloudwatch is None:
         to_cloudwatch = _env_flag(ENV_LOG_TO_CLOUDWATCH, False)
@@ -506,7 +506,7 @@ def _safe_log_group() -> str:
 
 
 # ─────────────────────────────────────────────────────
-# TASK 6 - APPLY loggingConfiguration TO AWS
+# APPLY loggingConfiguration TO AWS
 # ─────────────────────────────────────────────────────
 
 def validate_logging_configuration(logging_configuration: dict) -> None:
@@ -716,7 +716,5 @@ def print_trace_hint() -> None:
         print("  Allow 30-60 seconds, then open the Service Map and select "
               "'Last 5 minutes':")
         print(f"  {service_map_url}")
-        print("  Submission step: take a screenshot showing the full "
-              "NovaMart-Orchestrator → worker-agent call chain.")
     elif tracer.last_trace_id:
         print(f"\n  X-Ray trace {tracer.last_trace_id} was NOT published - see the warning above.")

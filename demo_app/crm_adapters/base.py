@@ -1,7 +1,7 @@
 """
 base.py
 =======
-Provider-agnostic interface and canonical schemas for NovaMart CRM / Ticketing Adapters.
+Provider-agnostic interface and canonical schemas for Support Agent CRM / Ticketing Adapters.
 Allows seamless integration of Zendesk, Freshdesk, Jira Service Management, HubSpot,
 or local Back-Office ticketing without modifying multi-agent orchestration logic.
 """
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 
 class CRMTicketPayload(BaseModel):
-    """Canonical escalation or HITL approval payload produced by NovaMart agents."""
+    """Canonical escalation or HITL approval payload produced by Support Agent."""
 
     internal_ticket_id: str
     session_id: str

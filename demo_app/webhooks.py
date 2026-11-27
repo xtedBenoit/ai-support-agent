@@ -26,9 +26,9 @@ from pydantic import BaseModel, Field
 from demo_app import audit, auth, database, gemini_orchestrator
 from demo_app.crm_adapters import CRMAdapter, crm_registry
 
-WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "novamart-verify-token")
-WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "novamart-whatsapp-demo-secret")
-TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "novamart-telegram-demo-secret")
+WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "support-agent-verify-token")
+WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "support-agent-whatsapp-demo-secret")
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "support-agent-telegram-demo-secret")
 
 SYNTHETIC_WHATSAPP_MAP = {
     "22890000001": "CUST-001",
@@ -252,7 +252,7 @@ def simulate_signed_whatsapp_webhook(
         "object": "whatsapp_business_account",
         "entry": [
             {
-                "id": "NOVAMART-WA-DEMO",
+                "id": "SUPPORT-AGENT-WA-DEMO",
                 "changes": [
                     {
                         "field": "messages",
@@ -303,7 +303,7 @@ def _process_crm_webhook_event(
     headers: Dict[str, str],
     payload: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Verify signature, deduplicate, and synchronize inbound CRM event into NovaMart."""
+    """Verify signature, deduplicate, and synchronize inbound CRM event into Support Agent."""
     provider = adapter.provider_name
     if not adapter.verify_webhook_signature(raw_body, headers):
         audit.record_audit(
@@ -359,7 +359,7 @@ def _process_crm_webhook_event(
         if not target_ticket and event.external_ticket_id:
             target_ticket = database.find_ticket_by_external_id(event.external_ticket_id)
         if not target_ticket:
-            raise HTTPException(status_code=404, detail="Target NovaMart ticket not found for CRM webhook.")
+            raise HTTPException(status_code=404, detail="Target Support Agent ticket not found for CRM webhook.")
         resolved = database.resolve_support_ticket(
             ticket_id=target_ticket["ticket_id"],
             resolved_by=f"{provider}:{event.actor}",
